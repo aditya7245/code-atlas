@@ -8,7 +8,7 @@ Guiding rule: core analysis and tests land before UI integration. No screen ship
 
 Goal: turn a local Git repository into deterministic file, size, and complexity metrics, then serve them locally.
 
-- [ ] Finalize zero-dependency `package.json` metadata, Node engine range, `bin` mapping, and scripts.
+- [x] Finalize zero-dependency `package.json` metadata, Node engine range, `bin` mapping, and scripts.
 - [ ] Implement `bin/cli.js` argument parsing with `--help`, `--version`, `--port`, `--host`, and `--no-open`.
 - [ ] Implement repository discovery: root detection, `.git` validation, ignore handling, symlink policy, binary detection, and file-size limits.
 - [ ] Build the file tree model with normalized paths, extensions, language classification, and directory aggregates.
