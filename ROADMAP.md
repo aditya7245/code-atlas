@@ -1,8 +1,29 @@
 # ROADMAP.md - CodeAtlas Execution Plan
 
-Planning horizon: approximately 24 weeks of focused part-time work. Estimates are sequencing aids, not commitments. Each phase ends with a clean, reviewable milestone commit and a passing `npm test`.
+Status: binding execution plan for the CodeAtlas flagship program.
+Planning horizon: multi-year, roughly 18-30 months of focused part-time work. Phases 1-6 build the core product; E1-E5 are zero-cost extensions that harden, measure, and extend it. Estimates are sequencing aids, not commitments. Each phase and each extension ends with a clean, reviewable milestone commit and a passing `npm test`.
 
 Guiding rule: core analysis and tests land before UI integration. No screen ships with invented data.
+
+## How to use this roadmap
+
+- Work one milestone at a time. Do not start the next phase while the current one has failing tests, an unexplained metric, or an undocumented trade-off.
+- A checkbox is checked only when the item's acceptance criteria are demonstrably met, tests pass, documentation is updated, and the working tree is clean.
+- Every phase produces a short defense note in `docs/DECISIONS.md` or `docs/ARCHITECTURE.md` covering the data model, algorithm, complexity, failure modes, and rejected alternatives.
+- If an item grows beyond one focused sitting, split it into smaller items before starting. Large, vague items are how scope creep enters.
+- Extensions are modular and independent. They consume versioned analysis output; they do not fork core algorithms.
+- If an extension would require a paid service, redesign it or defer it with an ADR. The budget is zero rupees and zero dollars.
+
+## Program-level quality gates
+
+Every phase and extension must pass all six gates before its milestone commit:
+
+1. Determinism gate: same input and configuration produce byte-identical output; no wall-clock, unseeded randomness, or network access in core analysis.
+2. Test gate: deterministic unit tests plus fixture-based integration tests; `npm test` passes.
+3. Documentation gate: `docs/ARCHITECTURE.md` and `docs/DECISIONS.md` reflect the change.
+4. Performance gate: any performance claim has a reproducible benchmark and a recorded environment.
+5. Cost gate: no runtime dependency, paid service, telemetry, or network requirement is introduced.
+6. Explainability gate: the maintainer can explain the data structures, algorithms, edge cases, failure modes, and trade-offs without hand-waving.
 
 ## Phase 1 - CLI Runner, Repository Scanner, Profiler, Local Server
 
@@ -117,9 +138,153 @@ Goal: ship a shareable, self-contained report and publish a trustworthy package.
 
 Exit criteria: export opens offline and contains only real data; benchmarks meet documented budgets; package installs and runs from a clean directory; tests pass.
 
+## Zero-Cost Extension Program (₹0 / $0)
+
+Purpose: turn the core analysis into a defensible engineering portfolio through adjacent, independently useful capabilities. Every extension is modular, deterministic, tested, and free to build and run. The budget is ₹0 / $0.
+
+Common rules for E1-E5:
+
+- Consume versioned `AnalysisResult` / `MetricsReport` shapes. Do not fork core algorithms.
+- Add unit tests plus at least one fixture-based integration test.
+- Add a failure-mode table entry and a deterministic ordering rule.
+- No runtime dependency, paid API, cloud service, telemetry, or network requirement.
+- Document the extension in `docs/ARCHITECTURE.md` section 11 and record design choices in `docs/DECISIONS.md`.
+- Extensions land only after their prerequisite core seam exists. E4 may begin as soon as Phase 1 scanner output is stable.
+
+### E1 - PR / Diff Impact Summaries
+
+Goal: turn a diff into an explainable impact summary: changed files, direct and indirect dependents, affected cycles, hotspot deltas, and a plain-language risk summary.
+
+Inputs and outputs:
+
+- Input: working-tree, staged, or commit-range diff; base/head commit identifiers; current graph and history.
+- Output: stable JSON plus a compact text summary with labeled counts and units.
+
+Modular steps:
+
+- [ ] Define the `DiffChange` model: status, old path, new path, insertions, deletions, binary flag.
+- [ ] Implement a diff adapter using NUL-delimited local Git output for working tree, staged changes, and commit ranges.
+- [ ] Normalize paths and handle renames, copies, additions, deletions, and unmerged entries deterministically.
+- [ ] Compute the affected set with reverse reachability and report direct versus indirect impact counts.
+- [ ] Compute hotspot deltas by comparing base and head hotspot sets; report new, cleared, and changed hotspots.
+- [ ] Report cycles touched by the change and the files that enter or leave them.
+- [ ] Render a deterministic text and JSON summary with stable ordering and explicit units.
+- [ ] Add tests for rename, add, delete, binary, empty diff, base equal to head, and path normalization.
+- [ ] Verify the adapter never mutates the working tree or index.
+
+Acceptance criteria: two runs on the same diff produce identical output; every count is traceable to a rule; no network access; no repository mutation.
+
+Cost: local Git only.
+
+### E2 - Architecture Boundary Rules
+
+Goal: evaluate declarative architecture rules against the dependency graph and report violations with file, line, rule, and explanation.
+
+Inputs and outputs:
+
+- Input: a JSON rule file (layer definitions, allowed and forbidden dependencies, cycle policy) and the dependency graph.
+- Output: deterministic violation report in text or JSON, with stable rule and path ordering.
+
+Modular steps:
+
+- [ ] Define the rule schema and validation rules for malformed rule files.
+- [ ] Implement a rule loader that reports schema errors as data, not crashes.
+- [ ] Implement the evaluator over graph edges and strongly connected components.
+- [ ] Define the violation model: rule id, severity, from, to, line, message, explanation.
+- [ ] Implement deterministic violation ordering and de-duplication.
+- [ ] Add text and JSON reporters; reuse the E3 SARIF builder when available.
+- [ ] Add fixtures for allowed dependencies, denied dependencies, layer cycles, and malformed rules.
+- [ ] Verify that rule evaluation never modifies the graph or repository.
+
+Acceptance criteria: identical rule and graph inputs produce byte-identical reports; every violation cites a rule and location; no external linter dependency.
+
+Cost: local computation only.
+
+### E3 - SARIF 2.1.0 Output
+
+Goal: emit standards-compliant SARIF 2.1.0 for CodeAtlas diagnostics so findings can be exchanged with other local tools.
+
+Inputs and outputs:
+
+- Input: normalized diagnostics from parser failures, unresolved imports, cycles, and E2 boundary violations.
+- Output: deterministic SARIF 2.1.0 JSON with tool driver, rules, results, and locations.
+
+Modular steps:
+
+- [ ] Define the diagnostic normalization model shared by all producers.
+- [ ] Implement a SARIF builder with a pinned SARIF version and stable rule identifiers.
+- [ ] Map each diagnostic to a SARIF result with a relative artifact location and, where available, line and column.
+- [ ] Ensure absolute machine paths, secrets, and repository contents are never emitted.
+- [ ] Commit representative SARIF fixtures and a minimal structural validation test.
+- [ ] Add a CLI option and document its exit behavior.
+- [ ] Add tests for empty diagnostics, multiple diagnostics, malformed input, and deterministic serialization.
+
+Acceptance criteria: required SARIF 2.1.0 fields are present; output is byte-identical across runs; no absolute paths; no runtime dependency.
+
+Cost: local generation only.
+
+### E4 - Benchmark Fixtures and Performance Evidence
+
+Goal: produce reproducible performance evidence instead of stopwatch anecdotes.
+
+Inputs and outputs:
+
+- Input: a deterministic fixture generator with a fixed seed, repository sizes, and language mix.
+- Output: benchmark results with environment metadata, aggregation method, and budget checks.
+
+Modular steps:
+
+- [ ] Implement a seeded fixture generator for small, medium, and large repositories, including binary and ignored files.
+- [ ] Define benchmark scenarios: scan, parse, graph construction, search index build, and search query.
+- [ ] Record command, commit, Node.js version, operating system, CPU model, run count, and aggregation method.
+- [ ] Report median and p95, and compare against documented budgets.
+- [ ] Commit only the generator, commands, and reviewed result summaries; do not commit generated repositories.
+- [ ] Add a local check script that fails when a budget is exceeded or the environment is incomplete.
+- [ ] Add tests that analysis output is identical across repeated runs while timings remain separate metadata.
+
+Acceptance criteria: benchmarks are reproducible from committed commands; every number has units and context; no paid service; budgets are explicit.
+
+Cost: local compute only.
+
+### E5 - Open-Source and Real-Repository Case Studies
+
+Goal: demonstrate the tool on real public repositories without redistributing their contents or depending on network access at runtime.
+
+Inputs and outputs:
+
+- Input: a pinned manifest containing repository URL, commit or tag, clone command, Node.js version, and CodeAtlas version.
+- Output: a case-study report with real derived metrics, interpretation, limitations, and reproduction steps.
+
+Modular steps:
+
+- [ ] Define a case-study template with environment, pinned revision, commands, metrics, interpretation, and limitations.
+- [ ] Create a pinned manifest for each case study; never track a moving default branch.
+- [ ] Document the manual clone step; CodeAtlas itself must not clone or fetch anything.
+- [ ] Record only derived metrics and small excerpts that are necessary for explanation, respecting each repository's license.
+- [ ] Add a reproduction checklist that another person can follow on a clean machine.
+- [ ] Add tests for the report template and manifest validation, not for the external repository contents.
+- [ ] Review each case study for secrets, absolute paths, and license compliance before committing.
+
+Acceptance criteria: another person can reproduce the reported numbers from the pinned revision; no source tree is committed; no paid service is used; every metric is real.
+
+Cost: public repositories and local compute only.
+
+## Out of Scope (Unless an ADR Changes It)
+
+- Cloud sync, accounts, authentication, multi-tenant hosting, or any hosted service.
+- Telemetry, analytics, crash reporting, or remote feature flags.
+- AI-generated summaries, LLM calls, or paid model APIs.
+- Paid APIs, paid CI, proprietary datasets, or license-restricted dependencies.
+- Plugin marketplaces, remote fonts, CDN assets, or browser extensions.
+- Real-time collaboration or multi-user editing.
+
 ## Cross-Phase Rules
 
-- [ ] Keep `AGENTS.md` and this roadmap current as decisions change.
+- [ ] Keep `AGENTS.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, and `docs/DECISIONS.md` current as decisions change.
 - [ ] Run `npm test` before every milestone commit.
 - [ ] Keep the working tree clean and commit each completed milestone.
 - [ ] Do not start UI work before the corresponding core algorithms have deterministic tests.
+- [ ] Do not claim a performance improvement without a before-and-after benchmark and a recorded environment.
+- [ ] Do not add a runtime dependency, paid service, or network requirement without an ADR.
+- [ ] Do not check a box without tests, documentation, and a clean tree.
+- [ ] Keep the explain-and-defend notes current for every module and extension.

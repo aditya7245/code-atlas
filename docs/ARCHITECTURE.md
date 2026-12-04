@@ -1,0 +1,610 @@
+# CodeAtlas Architecture
+
+Status: design contract for the CodeAtlas flagship program.
+Current implementation: scaffold only. `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; repository scanning, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+
+This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
+
+## 1. Purpose and scope
+
+CodeAtlas reads a local Git repository and produces a deterministic, inspectable model of:
+
+- source structure: files, languages, lines, size, and a documented complexity proxy;
+- dependencies: imports, symbols, resolved and unresolved edges, cycles, and blast radius;
+- change history: churn, bug-fix hotspots, temporal coupling, and contributor bus factor;
+- derived metrics: normalized scores with labels, units, sources, and explanations.
+
+The system is local-first and zero-cost. It must run on a developer laptop with Node.js and Git, without runtime dependencies, telemetry, paid services, or network access. The output must be reproducible: the same repository state and configuration must produce byte-identical analysis payloads.
+
+Out of scope: cloud sync, accounts, authentication, multi-tenant hosting, AI-generated summaries, paid APIs, and remote assets. See `ROADMAP.md` for the full exclusion list.
+
+## 2. System context
+
+```text
++-------------------+       +-----------------------------+
+| Developer machine |       | Local Git repository        |
+|                   |       | (read-only input)           |
+|  +-------------+  |       +-----------------------------+
+|  | CLI         |  |                    |
+|  | code-atlas  |--+--------------------+
+|  +------+------+  |                    |
+|         |         |                    v
+|  +------v------+  |       +-----------------------------+
+|  | Local HTTP  |  |       | Core Analysis Engine        |
+|  | + WebSocket |--+-------+  scanner -> parser -> graph |
+|  +------+------+  |       |          -> git-miner       |
+|         |         |       |          -> metrics         |
+|  +------v------+  |       +--------------+--------------+
+|  | Web UI      |  |                      |
+|  | Canvas/SVG  |  |                      v
+|  +-------------+  |       +-----------------------------+
+|                   |       | Versioned JSON result       |
++-------------------+       | + diagnostics + metrics     |
+                            +--------------+--------------+
+                                           |
+                              +------------+-------------+
+                              |            |             |
+                              v            v             v
+                        Static export    SARIF 2.1.0   Case studies
+                        (offline HTML)   (E3)          (E5)
+```
+
+Trust boundaries:
+
+- The repository is untrusted input. File contents, paths, Git metadata, and ignore files must be treated as data, not instructions.
+- The local HTTP server is a developer tool, not a multi-tenant service. It binds to `127.0.0.1` by default.
+- The browser is an output surface. It receives only derived data through the local API.
+- Exports and SARIF are shareable artifacts. They must not contain absolute machine paths, secrets, or repository contents beyond what the user explicitly requested.
+
+## 3. Layered architecture
+
+| Layer | Responsibility | May import | Must not import |
+| --- | --- | --- | --- |
+| `bin/cli.js` | Process entry point, exit codes, top-level orchestration. | `src/cli` | `src/core`, `src/web` |
+| `src/cli` | Argument parsing, command runner, local HTTP/WebSocket server, static serving, renderers. | `src/core`, `src/extensions` | `src/web` |
+| `src/core` | Deterministic analysis: scanner, parser, graph, git-miner, metrics. | Nothing outside `src/core` | `src/cli`, `src/web`, `src/extensions` |
+| `src/extensions` | E1-E3 adapters and reporters that consume versioned core output. | `src/core`, `src/cli` | `src/web` |
+| `src/web` | Canvas/SVG visualizer, command palette, inspector, time-travel UI. | Local HTTP API only | `src/core`, `src/cli`, `src/extensions` |
+| `test` | `node:test` suites, deterministic fixtures, benchmark harness. | All of the above | Nothing |
+
+Dependency rule: `web -> cli API -> core`. Never import upward. `src/core` must not import from `src/cli`, `src/web`, or `src/extensions`.
+
+Rationale: one-way dependencies make the core testable without a server or browser, keep the analysis deterministic, and prevent UI concerns from leaking into algorithms. The cost is an explicit API contract between layers, which is recorded here and versioned in the result schema.
+
+## 4. End-to-end data flow
+
+### 4.1 Stage sequence
+
+| Stage | Input | Output | Owner |
+| --- | --- | --- | --- |
+| 1. Parse arguments | `argv` strings | `Options` plain object | `src/cli/arguments.js` |
+| 2. Discover repository | Repository path | `FileRecord[]` + scan counters | `src/core/scanner` |
+| 3. Profile files | `FileRecord[]` | Enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
+| 4. Parse files | Text content or metadata | `SymbolRecord[]`, `ImportEdge[]`, diagnostics | `src/core/parser` |
+| 5. Resolve imports | Edges and file index | Graph nodes/edges, external nodes, unresolved diagnostics | `src/core/parser` + `src/core/graph` |
+| 6. Analyze graph | Graph | SCCs, cycles, blast radius, fan-in/fan-out | `src/core/graph` |
+| 7. Mine history | Git log and changed files | Churn, hotspots, coupling, bus factor | `src/core/git-miner` |
+| 8. Aggregate metrics | All of the above | `MetricsReport` with provenance | `src/core/metrics` |
+| 9. Assemble result | All of the above | `AnalysisResult` versioned JSON | `src/cli` |
+| 10. Serve | `AnalysisResult` | HTTP JSON, static assets, WebSocket events | `src/cli/server` |
+| 11. Render | `AnalysisResult` | Canvas graph, inspector, search, time-travel | `src/web` |
+| 12. Export | `AnalysisResult` + diagnostics | Offline HTML, SARIF 2.1.0, case-study report | `src/cli` + `src/extensions` |
+
+### 4.2 Pipeline shape
+
+```text
+argv
+  -> Options
+  -> RepositorySnapshot
+       -> FileRecord[] (path, language, size, lines, complexity)
+       -> SymbolRecord[] + ImportEdge[]
+       -> DependencyGraph (nodes, edges, SCCs, cycles, blast radius)
+       -> HistoryModel (commits, churn, hotspots, coupling, bus factor)
+       -> MetricsReport (labeled, sourced, normalized)
+       -> AnalysisResult (versioned, deterministic payload)
+            -> CLI table
+            -> HTTP API -> Web UI
+            -> Static export
+            -> SARIF 2.1.0
+            -> Case-study report
+```
+
+Every stage is a pure data transformation except stages 2, 4, and 7, which are confined to explicit adapters. Adapters perform I/O and return plain data; they do not read the wall clock, access the network, or mutate global state.
+
+### 4.3 Determinism boundary
+
+The deterministic payload is everything except run metadata. `AnalysisResult.run` may contain duration, Node.js version, and host information for diagnostics, but it is excluded from the content fingerprint, export determinism check, and SARIF output. This separation is what allows reproducible tests while still reporting useful operational context.
+
+## 5. Core data models (Target)
+
+All models are plain JSON-compatible data. Paths are normalized to relative POSIX separators (`\` is never emitted). Absolute paths are internal to adapters and must not appear in API responses, exports, or SARIF.
+
+### 5.1 `RepositorySnapshot`
+
+| Field | Type | Meaning | Invariant |
+| --- | --- | --- | --- |
+| `schemaVersion` | string | Result schema version. | Semver-like; breaking changes require a new major version. |
+| `repository` | object | Name, root fingerprint, Git HEAD, branch, dirty flag. | No absolute root path. |
+| `files` | `FileRecord[]` | Discovered and profiled files. | Sorted by `path`. |
+| `counters` | object | Discovered, included, ignored, binary, oversized, errors. | `discovered = included + ignored + binary + oversized + errors`. |
+| `languages` | object | File counts per language. | Keys sorted; counts reconcile with `files`. |
+| `inputFingerprint` | string | Hash of normalized inputs and configuration. | Changes when any analyzed input or relevant config changes. |
+
+### 5.2 `FileRecord`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Repository-relative POSIX path. |
+| `extension` | string | Lower-case extension, or `""`. |
+| `language` | string | Classified language identifier. |
+| `sizeBytes` | integer | File size in bytes. |
+| `isBinary` | boolean | Detected binary content. |
+| `isOversized` | boolean | Exceeds the configured byte limit. |
+| `lines` | object | `total`, `source`, `blank`, `comment`. |
+| `complexity` | object | `score`, `branchCount`, `maxNestingDepth`, `proxyVersion`. |
+| `contentHash` | string | Hash of file bytes for cache invalidation. |
+| `diagnostics` | `Diagnostic[]` | Per-file problems. |
+
+### 5.3 `SymbolRecord`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Stable identifier derived from file, kind, name, and line. |
+| `file` | string | Containing file path. |
+| `name` | string | Symbol name. |
+| `kind` | string | Function, class, method, variable, type, interface, or language-specific kind. |
+| `startLine` | integer | One-based start line. |
+| `endLine` | integer | One-based end line. |
+| `exported` | boolean | Whether the symbol is exported. |
+| `language` | string | Source language. |
+
+### 5.4 `ImportEdge` and `DependencyGraph`
+
+`ImportEdge`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Stable edge identifier. |
+| `from` | string | Importing file path. |
+| `to` | string or null | Resolved file path; null when unresolved or external. |
+| `specifier` | string | Raw import specifier. |
+| `kind` | string | `static`, `dynamic`, `reexport`, `require`, `include`, or language-specific kind. |
+| `line` | integer | One-based source line. |
+| `resolved` | boolean | Whether `to` is a repository file. |
+| `external` | boolean | Whether the specifier is an external package or system include. |
+| `resolution` | object | Strategy and candidate order used. |
+
+`DependencyGraph`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `nodes` | `Node[]` | File, symbol, and external nodes. |
+| `edges` | `Edge[]` | Directed dependency edges. |
+| `adjacency` | object | Outgoing and incoming edge indexes. |
+| `sccs` | `string[][]` | Strongly connected components, each sorted. |
+| `cycles` | `Cycle[]` | Canonical cycles derived from SCCs. |
+| `unresolved` | `Diagnostic[]` | Unresolved or ambiguous imports. |
+| `metrics` | object | Per-node fan-in, fan-out, and degree. |
+
+Invariants: every edge endpoint exists as a node; `resolved` is true exactly when `to` is a repository file; SCCs form a partition of graph nodes; cycles are sorted by their canonical node sequence; adjacency is derived and never contradicts `edges`.
+
+### 5.5 `CommitRecord` and `HistoryModel`
+
+`CommitRecord`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `hash` | string | Full commit hash. |
+| `author` | object | Name and email exactly as recorded by Git. |
+| `authorTimestamp` | integer | Commit author time as epoch seconds. |
+| `committerTimestamp` | integer | Commit committer time as epoch seconds. |
+| `subject` | string | First line of the commit message. |
+| `files` | `ChangedFile[]` | Path, previous path, status, insertions, deletions. |
+| `isBugFix` | boolean | Result of the documented keyword rule. |
+| `isMerge` | boolean | Whether the commit has multiple parents. |
+
+`HistoryModel`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `commits` | `CommitRecord[]` | Commits in deterministic order. |
+| `window` | object | Configured time window and range. |
+| `churn` | object | Per-file and per-directory insertion/deletion totals. |
+| `hotspots` | `HotspotRecord[]` | Ranked hotspot records. |
+| `coupling` | `CouplingPair[]` | Ranked co-change pairs. |
+| `busFactor` | `BusFactorRecord[]` | Contributor concentration per scope. |
+| `contributors` | `ContributorRecord[]` | Aggregated contributor statistics. |
+| `diagnostics` | `Diagnostic[]` | Mining problems. |
+
+`HotspotRecord`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | File or directory path. |
+| `commits` | integer | Commits touching the path. |
+| `churn` | integer | Insertions plus deletions. |
+| `bugFixCommits` | integer | Commits classified as bug fixes. |
+| `score` | number | Documented hotspot score. |
+| `rank` | integer | Deterministic rank. |
+| `confidence` | string | Confidence label derived from sample size. |
+| `window` | object | Window used for the calculation. |
+| `formulaVersion` | string | Version of the scoring formula. |
+
+`CouplingPair`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `a` | string | Lexicographically smaller path. |
+| `b` | string | Lexicographically larger path. |
+| `support` | integer | Number of co-changes. |
+| `confidence` | number | Documented support ratio. |
+| `lastCoChange` | string | Commit hash of the most recent co-change. |
+| `rank` | integer | Deterministic rank. |
+
+`BusFactorRecord`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `scope` | object | Scope type (`file`, `directory`, `module`) and path. |
+| `contributors` | `ContributorRecord[]` | Sorted by commits descending, then name, then email. |
+| `factor` | integer | Smallest contributor count covering the threshold. |
+| `threshold` | number | Configured concentration threshold. |
+| `rank` | integer | Deterministic rank. |
+
+### 5.6 `MetricsReport` and `AnalysisResult`
+
+`MetricsReport`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | string | Metrics schema version. |
+| `snapshotId` | string | Input fingerprint of the analyzed snapshot. |
+| `sections` | object | Scanner, parser, graph, history, and aggregate metrics. |
+| `metrics` | `Metric[]` | Each with `id`, `label`, `value`, `unit`, `source`, `explanation`, and optional `rank`. |
+| `counters` | object | Reconciliation counters. |
+| `diagnostics` | `Diagnostic[]` | Non-fatal problems. |
+| `formulaVersions` | object | Versions of every scoring and normalization formula. |
+
+`AnalysisResult`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | string | Top-level result version. |
+| `repository` | object | Repository summary without absolute paths. |
+| `snapshot` | `RepositorySnapshot` | Files, languages, and counters. |
+| `parser` | object | Symbols, edges, and diagnostics. |
+| `graph` | `DependencyGraph` | Nodes, edges, SCCs, cycles, and metrics. |
+| `history` | `HistoryModel` | Churn, hotspots, coupling, and bus factor. |
+| `metrics` | `MetricsReport` | Labeled and sourced metrics. |
+| `counters` | object | End-to-end reconciliation counters. |
+| `diagnostics` | `Diagnostic[]` | Warnings and non-fatal errors. |
+| `inputFingerprint` | string | Deterministic input hash. |
+| `run` | object | Non-deterministic operational metadata, excluded from fingerprints and exports. |
+
+### 5.7 API and export shapes (Target)
+
+The local server exposes versioned JSON under `/api/v1/`:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/health` | Liveness and schema version. |
+| `GET /api/v1/analysis` | Full `AnalysisResult`. |
+| `GET /api/v1/graph` | Graph payload for the visualizer. |
+| `GET /api/v1/search?q=` | Ranked file and symbol results. |
+| `GET /api/v1/time-travel?commit=` | Snapshot-scoped analysis. |
+| `GET /api/v1/diff?base=&head=` | E1 diff impact summary. |
+| `GET /` and static assets | Local visualizer. |
+| `WS /ws` | Optional live updates; degrade to polling when unavailable. |
+
+Error shape: `{ "error": { "code": string, "message": string } }`. Codes are stable and documented. Messages must not contain absolute paths or repository contents beyond the local user's request.
+
+## 6. Algorithms by module (Target)
+
+### 6.1 Scanner
+
+Purpose: deterministic repository discovery and static profiling.
+
+Algorithm:
+
+1. Resolve the repository root and validate that it contains Git metadata.
+2. Read ignore rules and built-in defaults.
+3. Walk directories iteratively with a stack. Sort directory entries before processing.
+4. Classify each entry: file, directory, symlink, or special.
+5. Apply ignore rules, binary detection, and size limits.
+6. Read eligible text files within the size cap and compute line classes.
+7. Compute the complexity proxy.
+8. Sort files by normalized path and aggregate directory rollups.
+
+Complexity: `O(F + B)` time where `F` is the number of files and `B` is the number of bytes read; `O(F + D)` memory where `D` is the number of directories. Directory entries are sorted, so traversal is deterministic regardless of file-system order.
+
+Edge cases and failure modes:
+
+- Empty repository: valid snapshot with zero files and explicit counters.
+- Permission denied: record a diagnostic with the relative path and continue where possible.
+- Symlink: do not follow; record a counter and a diagnostic.
+- Binary or oversized file: skip content analysis; keep metadata and counters.
+- Invalid ignore pattern: report a diagnostic; do not abort the scan.
+- Path separators: normalize to POSIX; reject null bytes.
+
+Trade-offs: a hand-written walker and line classifier avoid runtime dependencies and keep behavior inspectable. The cost is incomplete support for every ignore-file glob and language-specific comment syntax. Unsupported cases are reported as diagnostics rather than silently misclassified.
+
+### 6.2 Parser
+
+Purpose: extract symbols and imports from supported languages without a full AST dependency.
+
+Adapter interface:
+
+```text
+extract(text, filePath) -> {
+  symbols: SymbolRecord[],
+  imports: ImportEdge[],
+  diagnostics: Diagnostic[]
+}
+```
+
+Algorithm:
+
+1. Classify the file by extension and language rules.
+2. Mask comments and string literals while preserving byte offsets and line numbers.
+3. Scan masked text for language-specific import and symbol patterns.
+4. Emit symbols and edges with stable identifiers and source lines.
+5. Return diagnostics for malformed or unsupported constructs.
+
+Complexity: `O(B)` time and `O(B)` auxiliary memory per file, where `B` is file size.
+
+Edge cases and failure modes:
+
+- Empty file: no symbols, no edges, no error.
+- Malformed syntax: diagnostic with file, line, language, and reason; continue.
+- Dynamic import: include only when the specifier is a deterministic literal; otherwise diagnostic.
+- Re-export: model as a distinct edge kind.
+- Macro-heavy C/C++: basic guards only; document limitations.
+- Very large file: enforce the scanner size cap before parsing.
+
+Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. Type resolution, macro expansion, and language edge cases are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
+
+### 6.3 Graph
+
+Purpose: resolve imports, detect cycles, and compute impact.
+
+Module resolution:
+
+1. Normalize the importing file's directory.
+2. Try relative specifiers against deterministic extension and index candidates.
+3. Try configured aliases and package roots.
+4. Classify unresolved non-relative specifiers as external or unresolved.
+5. Record the resolution strategy and candidate order.
+
+Cycle detection: iterative Tarjan strongly connected components. Deterministic ordering comes from sorting node identifiers and adjacency lists. Each SCC with more than one node, or a self-loop, yields a cycle. Cycles are canonicalized by rotating to the lexicographically smallest node and then sorted.
+
+Blast radius: reverse breadth-first search from the target file. Direct impact is the set of immediate reverse neighbors; indirect impact is the reachable set minus direct impact. Complexity is `O(V + E)` per query.
+
+Graph metrics: fan-in is incoming edge count, fan-out is outgoing edge count, and degree is their sum. Module rollups aggregate file metrics by directory or configured module boundary.
+
+Edge cases and failure modes:
+
+- Empty graph: valid, with zero nodes and edges.
+- Self-import: self-loop cycle.
+- Duplicate edges: de-duplicate by stable edge identity, preserving the first deterministic occurrence.
+- Unresolved import: edge with `resolved: false` plus a diagnostic.
+- External package: external node plus an edge marked external.
+- Very deep graph: iterative algorithms avoid call-stack overflow.
+
+Trade-offs: file-level nodes are the default because they are stable and cheap; symbol-level nodes are optional and increase graph size. The resolver is deterministic but not a full module system; ambiguous cases are reported rather than guessed.
+
+### 6.4 Git miner
+
+Purpose: derive churn, hotspots, coupling, and bus factor from history.
+
+Algorithm:
+
+1. Invoke local Git with a fixed format and NUL-delimited `--numstat` output.
+2. Parse commit metadata and changed files.
+3. Aggregate insertions and deletions per path.
+4. Classify bug-fix commits using the documented keyword set and case rules.
+5. Compute the hotspot score with the documented formula and normalization.
+6. Build co-change pairs with support and confidence thresholds.
+7. Compute contributor shares and the bus factor per scope.
+8. Sort all outputs with explicit comparators and tie-breakers.
+
+Complexity: `O(C * A + P log P)` time, where `C` is commits, `A` is average changed files per commit, and `P` is the number of candidate pairs. Memory is `O(F + P)` for files and pairs.
+
+Edge cases and failure modes:
+
+- Empty history: valid empty history model.
+- Shallow clone: report limited history; do not pretend completeness.
+- Merge commits: configurable inclusion; default documented.
+- Renames: use the new path and record the previous path.
+- Binary files: `-` in numstat; count as changed without line counts.
+- Git unavailable: runtime error with a stable code; core analysis remains usable.
+- Repository mutation: forbidden; use read-only Git commands and verify with tests.
+
+Trade-offs: Git is the source of truth for history, but its output formats vary across versions. The adapter pins the format and parses defensively. Heuristic bug-fix classification is intentionally simple and configurable; it is a signal, not a verdict, and confidence is reported.
+
+### 6.5 Metrics
+
+Purpose: combine module outputs into a single labeled, sourced, normalized report.
+
+Algorithm:
+
+1. Collect metrics from scanner, parser, graph, and history.
+2. Normalize scores using the documented formula and fixed precision.
+3. Attach `label`, `unit`, `source`, and `explanation` to every metric.
+4. Sort metrics and rankings with explicit comparators.
+5. Record formula versions and input fingerprints.
+
+Complexity: `O(M log M)` for sorting `M` metrics; otherwise linear in input size.
+
+Edge cases and failure modes:
+
+- Missing input section: emit an explicit empty or unavailable metric, not a zero that looks real.
+- Division by zero: define a documented neutral value and a diagnostic.
+- Floating-point noise: round to a fixed number of decimal places before serialization.
+- Conflicting formulas: version every formula; never mix versions in one report.
+
+Trade-offs: a single aggregation layer is easier to explain and test, but it must not hide provenance. Every value carries its source and formula version so a reviewer can trace it back.
+
+## 7. Invariants and determinism contract
+
+| ID | Invariant |
+| --- | --- |
+| I1 | `src/core` never imports from `src/cli`, `src/web`, or `src/extensions`. |
+| I2 | Pure core functions produce byte-identical output for identical input and configuration. |
+| I3 | All emitted paths are repository-relative POSIX paths; absolute paths never appear in API, export, or SARIF output. |
+| I4 | Every list has a total, documented comparator; ties are broken deterministically, never by insertion order alone. |
+| I5 | Core analysis never reads the wall clock. Time windows are explicit configuration. |
+| I6 | Core analysis never accesses the network. |
+| I7 | No unseeded randomness. Layout and fixture generation use recorded seeds. |
+| I8 | Parse and scan failures are diagnostics, not process crashes. |
+| I9 | Scan counters reconcile: `discovered = included + ignored + binary + oversized + errors`. |
+| I10 | Every graph edge endpoint exists as a node; resolved edges point to repository files. |
+| I11 | SCCs partition graph nodes; cycles are canonicalized and sorted. |
+| I12 | Every metric has a label, unit, source, and explanation path. |
+| I13 | Every score has a formula version; reports never mix formula versions. |
+| I14 | The server binds to `127.0.0.1` by default and rejects path traversal, null bytes, and symlink escapes. |
+| I15 | Secrets and `.env` files are never parsed for content or embedded in reports. |
+| I16 | Static exports are self-contained, offline-capable, and free of absolute paths and secrets. |
+| I17 | Tests never depend on the developer's real repositories, network, current time, locale, timezone, or unseeded randomness. |
+| I18 | Extensions consume versioned output and never mutate core state or the target repository. |
+| I19 | Run metadata is excluded from deterministic fingerprints and export comparisons. |
+| I20 | The working tree and Git index are never modified by analysis, mining, or diff inspection. |
+
+## 8. Failure modes and degradation
+
+| Condition | Detection | Behavior | User-visible result | Stable code / exit |
+| --- | --- | --- | --- | --- |
+| Repository path does not exist or is not a directory | Filesystem check | Stop before analysis. | Actionable error. | `INVALID_REPOSITORY` / exit 1 |
+| Directory is not a Git repository | `.git` validation | Stop before analysis. | Explain that Git metadata is required. | `NOT_A_GIT_REPOSITORY` / exit 2 |
+| Git executable is unavailable | Spawn failure | Stop history mining; keep static analysis if possible. | Explain the missing dependency. | `GIT_UNAVAILABLE` / exit 2 |
+| Permission denied during scan | Filesystem error | Record a diagnostic and continue where possible. | File listed with an error state. | Diagnostic |
+| Binary file | NUL-byte heuristic and size check | Skip content analysis; keep metadata. | Explicit binary counter. | Counter |
+| Oversized file | Configured byte limit | Skip content analysis; keep metadata. | Explicit oversized counter. | Counter |
+| Malformed source file | Parser diagnostic | Continue with other files. | File-level diagnostic. | `PARSE_ERROR` |
+| Unresolved import | Resolver | Keep edge with `resolved: false`. | Unresolved count and list. | `UNRESOLVED_IMPORT` |
+| Circular dependency | SCC detection | Report cycle; do not fail. | Cycle list and blast radius. | Graph data |
+| Empty repository | Scan result | Produce an empty snapshot. | Explicit empty state. | Success |
+| Symlink escape | Real-path check | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_ESCAPE` |
+| Path traversal request | Static handler validation | Reject the request. | 400/404 without file contents. | `PATH_TRAVERSAL` |
+| Null byte in request path | Static handler validation | Reject the request. | 400 without file contents. | `INVALID_PATH` |
+| Port already in use | Server listen error | Stop with an actionable message. | Explain how to choose another port. | `PORT_IN_USE` / exit 2 |
+| WebSocket unavailable | Connection failure | Fall back to polling or a static snapshot. | UI remains usable. | Degraded mode |
+| Export contains a secret-like file | Export allowlist | Skip the file and report it. | Export notes the omission. | Diagnostic |
+| Benchmark budget exceeded | Benchmark harness | Report the failure with context. | Non-zero check exit. | Budget failure |
+
+Every row must have at least one deterministic test. A failure mode without a test is a design gap, not an edge case.
+
+## 9. Performance model
+
+### 9.1 Complexity summary
+
+| Operation | Target complexity | Notes |
+| --- | --- | --- |
+| Repository walk | `O(F + D)` | Sorted directory entries. |
+| File profiling | `O(B)` | Bounded by size cap. |
+| Parsing | `O(B)` per file | Linear masking and scanning. |
+| Import resolution | `O(E * C)` | `E` edges, `C` candidates per specifier. |
+| SCC and cycles | `O(V + E)` | Iterative Tarjan. |
+| Blast radius | `O(V + E)` per query | Reverse BFS. |
+| History mining | `O(C * A)` | Plus pair sorting. |
+| Metric sorting | `O(M log M)` | Explicit comparators. |
+| Search | `O(Q * log N)` after index build | Fuzzy ranking over `N` entries. |
+
+### 9.2 Budgets
+
+| Budget | Target | Measurement |
+| --- | --- | --- |
+| Initial scan of 10,000 files | Under 10 seconds on a modern laptop | Committed benchmark, median of repeated runs. |
+| Graph interaction | Sustained 60 fps for visible nodes | Manual and scripted interaction check. |
+| Search | Under 100 ms for 10,000 files after index build | Benchmark query set. |
+| Memory | Avoid full file contents when metadata and imports suffice | Allocation and retained-memory check. |
+
+### 9.3 Benchmark protocol
+
+A performance claim is valid only when the benchmark record includes:
+
+- CodeAtlas commit and schema version;
+- Node.js version and operating system;
+- CPU model and available memory;
+- exact command and fixture seed;
+- run count and aggregation method (median and p95);
+- the budget being compared against.
+
+Timings are operational metadata, not part of the deterministic analysis payload. Never compare timings across machines or Node.js versions without stating the difference.
+
+## 10. Security and privacy boundaries
+
+- Local-only by default: bind to `127.0.0.1`; never expose the repository or API to the network by default.
+- Read-only repository access: analysis, mining, and diff inspection must not modify the working tree or index.
+- No telemetry, analytics, crash reporting, or remote calls.
+- No secret parsing: `.env` and secret-like files are skipped by policy and never embedded in exports.
+- Static serving rejects path traversal, null bytes, and symlink escapes.
+- API errors never leak absolute paths or repository contents beyond the local user's request.
+- Exports and SARIF are sanitized: relative paths only, no secrets, no absolute machine paths.
+- Case studies use public repositories at pinned revisions and commit only derived metrics, never the source tree.
+- The server is a local development tool, not a multi-tenant service. No authentication theater or cloud assumptions.
+
+## 11. Extension seams (Target)
+
+Extensions are separate modules under `src/extensions/` (E1-E3) and `test/benchmarks/` (E4), with case studies under `docs/case-studies/` (E5). They consume versioned output and never fork core algorithms.
+
+| Extension | Input seam | Output seam | Core dependency | Cost |
+| --- | --- | --- | --- | --- |
+| E1 PR / diff impact | Git diff, `DependencyGraph`, `HistoryModel` | `DiffImpactSummary` JSON + text | Graph, history | Local Git |
+| E2 boundary rules | Rule JSON, `DependencyGraph` | `ViolationReport` JSON + text | Graph | Local |
+| E3 SARIF 2.1.0 | `Diagnostic[]` | SARIF 2.1.0 JSON | Diagnostics | Local |
+| E4 benchmarks | Seeded fixture generator, `AnalysisResult` | Benchmark record + budget check | Scanner, parser, graph | Local compute |
+| E5 case studies | Pinned public repository, `AnalysisResult` | Case-study report | All core | Public repos |
+
+Extension contract:
+
+- Add a new module only when the seam exists; do not add a special case inside a core algorithm.
+- Version the extension's output shape and test it for byte-identical serialization.
+- Add a failure-mode row and a test for each new failure path.
+- If the extension needs a paid service or a network call at runtime, redesign it or defer it with an ADR.
+- Update this section and `ROADMAP.md` when an extension lands.
+
+## 12. Testing strategy
+
+| Test layer | What it proves | Examples |
+| --- | --- | --- |
+| Unit | Pure functions and formulas are correct at boundaries. | LOC classification, SCC ordering, hotspot formula, bus-factor math. |
+| Fixture integration | Modules compose correctly on committed repositories. | Multi-language scan, circular dependencies, fixed Git history. |
+| Determinism | Repeated runs and shuffled inputs produce canonical output. | Run analysis twice and compare JSON; shuffle directory entries. |
+| Negative and adversarial | Malformed, empty, huge, binary, and unsafe inputs degrade correctly. | Truncated source, null byte path, symlink escape, empty repo. |
+| Server safety | Static serving and API errors do not leak or escape. | Traversal, null byte, symlink, absolute path in error. |
+| Performance | Budgets are met and regressions are visible. | Scan, graph, search, memory benchmarks. |
+| Case-study reproducibility | Another person can reproduce reported numbers. | Pinned manifest and command checklist. |
+
+Rules:
+
+- Tests use `node --test`; no Jest, Vitest, or external test runner.
+- Fixtures are committed or deterministically generated with a recorded seed.
+- Tests never depend on the developer's real repositories, network, current time, locale, or timezone.
+- Every bug fix adds a regression test that fails before the fix.
+- Every failure-mode row in section 8 has at least one test.
+
+## 13. Documentation and decision records
+
+- `AGENTS.md` is the binding constitution for engineering and visual rules.
+- `ROADMAP.md` is the sequenced execution plan and the home of the zero-cost extension program.
+- `docs/ARCHITECTURE.md` is this conceptual document. Update it in the same commit as any behavior or contract change.
+- `docs/DECISIONS.md` records architecture decisions with context, alternatives, and consequences.
+- `src/**/README.md` records module-local responsibilities and constraints.
+- `docs/case-studies/` (E5) records reproducible public-repository studies.
+
+When a decision changes, add an ADR rather than rewriting history. When behavior changes, update the affected data model, algorithm, invariant, and failure-mode row here.
+
+## 14. Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Analysis result | The versioned deterministic payload produced by the core engine. |
+| Blast radius | Files that depend on a target, directly or transitively. |
+| Bus factor | Number of contributors needed to cover a configured share of changes. |
+| Churn | Insertions plus deletions for a path over a time window. |
+| Coupling | Two files that change together more often than chance would suggest. |
+| Diagnostic | A structured, non-fatal problem report with location and reason. |
+| Hotspot | A path with high churn and/or bug-fix concentration. |
+| SCC | Strongly connected component of the dependency graph. |
+| Snapshot | A deterministic view of the repository at a point in time. |
+| Time travel | Replaying analysis at a historical commit or release tag. |

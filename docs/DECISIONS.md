@@ -1,0 +1,317 @@
+# DECISIONS.md - Architecture Decision Records
+
+Status: decision log for the CodeAtlas flagship program.
+Purpose: record the context, decision, alternatives, and consequences behind non-obvious or hard-to-reverse choices. This file is the defense record for technical interviews and future maintainers.
+
+## How to use this file
+
+- Add a new ADR for every non-obvious or hard-to-reverse decision.
+- Do not rewrite old decisions. Mark them `Superseded` and link the replacement.
+- Status values: `Accepted`, `Accepted (design; implementation pending)`, `Proposed`, `Superseded`.
+- Keep entries short enough to review in one sitting. Link to `docs/ARCHITECTURE.md` for the conceptual model.
+- Every ADR should answer: what problem, what options, why this one, what it costs, and how it is verified.
+
+## Index
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| ADR-0001 | Zero runtime dependencies; Node.js built-ins only | Accepted |
+| ADR-0002 | One-way layered architecture | Accepted |
+| ADR-0003 | Determinism contract | Accepted |
+| ADR-0004 | Local-first and privacy by default | Accepted |
+| ADR-0005 | Canvas-first visualizer with an accessibility path | Accepted (design; implementation pending) |
+| ADR-0006 | `node:test` with committed deterministic fixtures | Accepted |
+| ADR-0007 | Four-document documentation system | Accepted |
+| ADR-0008 | Zero-cost extension program | Accepted |
+| ADR-0009 | Monochrome slate visual system | Accepted (design; implementation pending) |
+| ADR-0010 | SARIF 2.1.0 diagnostic output | Proposed (design; not implemented) |
+| ADR-0011 | Declarative architecture boundary rules | Proposed (design; not implemented) |
+| ADR-0012 | Reproducible benchmark evidence protocol | Accepted (policy; harness pending) |
+| ADR-0013 | Public-repository case studies at pinned revisions | Proposed (design; not implemented) |
+| ADR-0014 | File-level dependency graph by default | Accepted (design; implementation pending) |
+| ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted (design; implementation pending) |
+
+## ADR-0001: Zero runtime dependencies; Node.js built-ins only
+
+Status: Accepted.
+
+Context: CodeAtlas must be installable and runnable locally without a supply-chain audit, license review, or network fetch. The core work is file walking, text scanning, graph algorithms, Git parsing, and HTTP serving, all of which Node.js built-ins can support. A dependency would add install weight, version drift, and a class of nondeterminism that conflicts with the flagship standard.
+
+Decision: ship with zero runtime dependencies and zero development dependencies by default. Use `node:fs`, `node:path`, `node:http`, `node:child_process`, `node:test`, and other built-ins. Adding any dependency requires an ADR with license review, replacement analysis, and a justification that `node:test` and built-ins cannot satisfy.
+
+Alternatives considered:
+
+- Use a parser library such as a JavaScript parser or tree-sitter binding. Rejected for the initial scope because it adds native/build complexity and weakens the zero-dependency guarantee.
+- Use a graph library. Rejected because the required algorithms (SCC, reverse reachability, deterministic ordering) are small and benefit from being inspectable.
+- Use a CLI framework. Rejected because the argument surface is small and already deterministic.
+
+Consequences: more code and tests are written in-house; parsing is intentionally lexical rather than a full AST; the project remains easy to install and audit. The cost is reduced language coverage and a maintenance burden for edge cases.
+
+Verification: `package.json` declares empty `dependencies` and `devDependencies`; tests assert this.
+
+## ADR-0002: One-way layered architecture
+
+Status: Accepted.
+
+Context: The system has four distinct concerns: deterministic analysis, local serving, command-line orchestration, and browser rendering. Mixing them would make the core hard to test and would let UI assumptions leak into algorithms.
+
+Decision: enforce `bin/cli.js -> src/cli -> src/core`, with `src/web` consuming only the local API and `src/extensions` depending on core and CLI but never the reverse. `src/core` must not import from any upper layer.
+
+Alternatives considered:
+
+- A single process with shared globals. Rejected because it hides dependencies and makes determinism hard to prove.
+- A plugin architecture with dynamic loading. Rejected as unnecessary complexity for a local tool and a security risk.
+- A client-server split with the core in the browser. Rejected because Git and filesystem access must stay local and controlled.
+
+Consequences: explicit data contracts between layers; some serialization and duplication; a clear place for tests. The architecture is documented in `docs/ARCHITECTURE.md` section 3.
+
+Verification: module READMEs state the rule; future import-boundary tests will enforce it.
+
+## ADR-0003: Determinism contract
+
+Status: Accepted.
+
+Context: Reproducible analysis is the core value proposition. If output depends on the current time, locale, timezone, hash iteration order, unseeded randomness, or network state, results cannot be tested, exported, or defended.
+
+Decision: core analysis must be a pure function of repository state and explicit configuration. No wall-clock reads, no network access, no unseeded randomness, no locale-dependent formatting, and no hidden caching that changes results. All lists use documented total comparators. Floating-point values are rounded to a fixed precision before serialization. Run metadata is separated from the deterministic payload.
+
+Alternatives considered:
+
+- Include timestamps in output and accept nondeterminism. Rejected because it breaks byte-identical tests and exports.
+- Use randomized layout for visual variety. Rejected; use a recorded seed instead.
+- Cache results opportunistically. Rejected unless the cache key includes every input and the result is provably identical.
+
+Consequences: time windows must be explicit configuration; layout uses seeded pseudo-randomness; some operational context is excluded from fingerprints. Tests can compare output byte-for-byte.
+
+Verification: determinism tests run the same input twice and compare payloads; shuffled inputs must produce canonical output.
+
+## ADR-0004: Local-first and privacy by default
+
+Status: Accepted.
+
+Context: CodeAtlas reads private source code and Git history. Sending repository contents to a service, collecting telemetry, or requiring an account would violate user trust and the zero-cost goal.
+
+Decision: bind the local server to `127.0.0.1` by default; never make remote calls; never collect telemetry; never parse secrets or `.env` files for content; never embed absolute paths or secrets in exports. Static serving rejects path traversal, null bytes, and symlink escapes.
+
+Alternatives considered:
+
+- Hosted analysis service. Rejected because it requires a backend, accounts, and a privacy model.
+- Optional telemetry. Rejected because it conflicts with local-first guarantees and adds a vendor.
+- Cloud sync. Rejected; explicit user-initiated export is the only sharing path.
+
+Consequences: no collaboration or cloud features; the user runs the tool locally; exports must be sanitized before sharing. The server is explicitly a local developer tool, not a multi-tenant service.
+
+Verification: server safety tests, export sanitization tests, and dependency/network policy tests.
+
+## ADR-0005: Canvas-first visualizer with an accessibility path
+
+Status: Accepted (design; implementation pending).
+
+Context: Dependency graphs can contain thousands of nodes and edges. DOM-based rendering would not sustain the interaction budget, while an inaccessible canvas would exclude keyboard and screen-reader users.
+
+Decision: use HTML5 Canvas for the main graph with viewport culling and high-DPI support. Use SVG only where DOM semantics and accessibility require it. Provide a keyboard-operable inspector, command palette, focus management, and a text alternative for canvas content.
+
+Alternatives considered:
+
+- SVG-only rendering. Rejected for large graphs because of DOM node overhead.
+- Canvas-only with no alternative. Rejected because it fails accessibility requirements.
+- WebGL rendering. Rejected for the initial scope because it adds complexity and driver variance without a proven need.
+
+Consequences: custom hit testing and focus handling; accessibility requires deliberate design; the visualizer can remain responsive at scale. Motion respects `prefers-reduced-motion`.
+
+Verification: interaction tests, keyboard navigation tests, and manual frame-rate checks.
+
+## ADR-0006: `node:test` with committed deterministic fixtures
+
+Status: Accepted.
+
+Context: The project must remain dependency-free and tests must be reproducible on any supported Node.js version. External runners add install weight and configuration drift; real repositories add network, license, and nondeterminism problems.
+
+Decision: use the built-in `node --test` runner. Commit fixtures or generate them deterministically with a recorded seed. Never depend on the developer's real repositories, network, current time, locale, or timezone.
+
+Alternatives considered:
+
+- Jest or Vitest. Rejected because they add development dependencies and configuration.
+- Real-repository integration tests. Rejected because they are slow, network-dependent, and not reproducible.
+- Snapshot-heavy testing. Allowed only for reviewed deterministic snapshots.
+
+Consequences: less mocking ergonomics; tests must be explicit about inputs and expected outputs. The suite stays fast and portable.
+
+Verification: `npm test` passes with no external services.
+
+## ADR-0007: Four-document documentation system
+
+Status: Accepted.
+
+Context: A multi-year solo project needs durable knowledge that survives context loss and supports interview defense. A single README cannot hold the constitution, plan, architecture, and decision rationale without becoming contradictory.
+
+Decision: maintain four documents with distinct roles:
+
+- `AGENTS.md`: binding engineering and visual constitution.
+- `ROADMAP.md`: sequenced execution plan and zero-cost extension program.
+- `docs/ARCHITECTURE.md`: conceptual architecture organized by data flow, modules, models, algorithms, invariants, and failure modes.
+- `docs/DECISIONS.md`: ADRs with context, alternatives, and consequences.
+
+Module-local `README.md` files record local constraints. Architecture and decision updates land in the same commit as behavior changes.
+
+Alternatives considered:
+
+- README-only documentation. Rejected because it mixes rules, status, and rationale.
+- Wiki or external docs. Rejected because it is not versioned with the code and may not be local.
+- No decision log. Rejected because it loses the reasoning that makes the design defensible.
+
+Consequences: documentation overhead per milestone; a durable, reviewable knowledge base; clearer onboarding for the maintainer and reviewers.
+
+Verification: milestone review checks that all four documents are consistent.
+
+## ADR-0008: Zero-cost extension program
+
+Status: Accepted.
+
+Context: The flagship standard calls for adjacent capabilities that demonstrate systems engineering without turning the project into a paid product or a demo. The budget is zero rupees and zero dollars.
+
+Decision: implement five extensions as modular, deterministic, tested units:
+
+- E1 PR / diff impact summaries.
+- E2 architecture boundary rules.
+- E3 SARIF 2.1.0 output.
+- E4 benchmark fixtures and performance evidence.
+- E5 open-source / real-repository case studies.
+
+Extensions consume versioned analysis output and never fork core algorithms. No paid API, cloud service, telemetry, or runtime dependency is allowed.
+
+Alternatives considered:
+
+- Paid analysis APIs. Rejected because they add cost, network dependency, and privacy risk.
+- Cloud-hosted benchmarks. Rejected because they are not reproducible or free.
+- A plugin marketplace. Rejected as scope creep and a security surface.
+
+Consequences: some capabilities are implemented in-house; extension sequencing is constrained by core seams; the project remains free to build and run.
+
+Verification: extension checklists in `ROADMAP.md` and extension seams in `docs/ARCHITECTURE.md` section 11.
+
+## ADR-0009: Monochrome slate visual system
+
+Status: Accepted (design; implementation pending).
+
+Context: The visualizer must encode risk and structure without relying on decorative color, gradients, glow, or animation. A restrained palette also improves accessibility and keeps attention on data.
+
+Decision: use the dark-first slate palette defined in `AGENTS.md`, with light mode as a first-class alternative. Graph encoding uses size, position, and a restrained opacity ramp. Status and risk remain legible without color alone. Elevation comes from surface steps and 1px borders.
+
+Alternatives considered:
+
+- Rainbow or category colors. Rejected because they add decorative noise and fail color-blind accessibility.
+- Neon or glassmorphism. Rejected as anti-slop patterns.
+- Light-only design. Rejected because dark is the default and both themes must be usable.
+
+Consequences: a more restrained visual identity; status must use labels and shapes as well as tone; implementation must verify contrast in both themes.
+
+Verification: visual review and contrast checks in both themes.
+
+## ADR-0010: SARIF 2.1.0 diagnostic output
+
+Status: Proposed (design; not implemented).
+
+Context: CodeAtlas produces structured diagnostics (parse failures, unresolved imports, cycles, boundary violations). A standard interchange format makes those findings usable by other local tools and demonstrates standards literacy.
+
+Decision: emit SARIF 2.1.0 for diagnostics, with a pinned schema version, stable rule identifiers, relative artifact locations, and no absolute paths or secrets. Add committed fixtures and a minimal structural validation test. Do not add a runtime dependency for schema validation.
+
+Alternatives considered:
+
+- Custom JSON only. Rejected as insufficient for interchange.
+- HTML-only reports. Rejected because they are not machine-readable.
+- A full JSON Schema validator dependency. Rejected for now; use a minimal structural validator and documented limitations.
+
+Consequences: mapping work for each diagnostic type; schema maintenance; SARIF covers diagnostics, not every metric. The output must remain deterministic and sanitized.
+
+Verification: SARIF fixture tests, determinism tests, and path/secret sanitization tests.
+
+## ADR-0011: Declarative architecture boundary rules
+
+Status: Proposed (design; not implemented).
+
+Context: Layer boundaries and dependency rules are easy to state in prose and easy to violate in code. A local, declarative rule format makes architecture enforceable without a paid service or a heavyweight external linter.
+
+Decision: define a JSON rule schema for layers, allowed and forbidden dependencies, and cycle policy. Evaluate rules over the dependency graph and report violations with rule id, severity, file, line, and explanation. Reuse the E3 SARIF builder for interchange.
+
+Alternatives considered:
+
+- An external dependency-cruiser configuration. Rejected because it adds a runtime/dev dependency and a separate configuration ecosystem.
+- ESLint boundary plugins. Rejected because they are JavaScript-specific and do not cover the multi-language graph.
+- Prose-only rules. Rejected because they are not enforceable.
+
+Consequences: a small rule language to design, validate, and test; rule files become part of the repository contract; violations are diagnostics, not crashes.
+
+Verification: rule fixtures for allowed, denied, cyclic, and malformed rules; deterministic violation ordering.
+
+## ADR-0012: Reproducible benchmark evidence protocol
+
+Status: Accepted (policy; harness pending).
+
+Context: Performance claims are only credible when they are reproducible and contextualized. Stopwatch anecdotes and cross-machine comparisons are not evidence.
+
+Decision: every performance claim must include the commit, Node.js version, operating system, CPU model, exact command, fixture seed, run count, aggregation method (median and p95), and the budget being compared. Benchmarks use deterministic fixtures and report timings separately from analysis output.
+
+Alternatives considered:
+
+- Single-run timings. Rejected because they are noisy and not reproducible.
+- Cloud benchmark services. Rejected because of cost and environment variance.
+- No published benchmarks. Rejected because it weakens the flagship standard.
+
+Consequences: benchmark maintenance; results may vary across machines; relative budgets and recorded environments are preferred over absolute claims.
+
+Verification: benchmark records and budget-check script; tests assert output determinism while timings remain metadata.
+
+## ADR-0013: Public-repository case studies at pinned revisions
+
+Status: Proposed (design; not implemented).
+
+Context: Synthetic fixtures prove correctness; real repositories prove usefulness. Real repositories also introduce licensing, size, and reproducibility concerns.
+
+Decision: conduct case studies manually against public repositories at pinned commits or tags. Record the repository URL, revision, clone command, Node.js version, and CodeAtlas version. Commit only derived metrics, small necessary excerpts, and reproduction instructions. Do not commit the source tree. CodeAtlas itself must not clone or fetch anything at runtime.
+
+Alternatives considered:
+
+- Bundling real repositories in the repository. Rejected because of size and license risk.
+- Tracking a moving default branch. Rejected because results would not be reproducible.
+- Synthetic-only evidence. Rejected because it does not demonstrate real-world behavior.
+
+Consequences: manual effort and license review per case study; reproducible public evidence; no network dependency in the tool.
+
+Verification: case-study manifest and reproduction checklist; review for secrets, absolute paths, and license compliance.
+
+## ADR-0014: File-level dependency graph by default
+
+Status: Accepted (design; implementation pending).
+
+Context: Symbol-level graphs are more precise but much larger and harder to compute deterministically across five languages. File-level graphs are stable, cheap, and sufficient for architecture, cycles, and blast radius.
+
+Decision: make file-level nodes and edges the default graph. Symbol records are extracted and available for search and inspection, but symbol-level edges are optional and opt-in.
+
+Alternatives considered:
+
+- Symbol-level graph by default. Rejected for the initial scope because of size and cross-language complexity.
+- Directory-level graph only. Rejected because it hides file-level cycles and impact.
+- No graph. Rejected because dependency structure is a core feature.
+
+Consequences: some symbol-level precision is deferred; the graph remains responsive and explainable; symbol data is not wasted.
+
+Verification: graph tests at file level; future opt-in symbol edges must preserve determinism.
+
+## ADR-0015: Documented complexity proxy instead of full cyclomatic complexity
+
+Status: Accepted (design; implementation pending).
+
+Context: True cyclomatic complexity requires a full AST and control-flow graph per language. With zero dependencies and five languages, that is a large, error-prone effort. A transparent proxy can still surface risky files if its limitations are explicit.
+
+Decision: compute a complexity proxy from branch/keyword density and maximum nesting depth. Publish the formula, version, inputs, and limitations. Label it as a proxy, never as cyclomatic complexity. Do not rank files on a score whose formula is undocumented.
+
+Alternatives considered:
+
+- Full cyclomatic complexity per language. Rejected for the initial scope; revisit with an ADR if a parser dependency is justified.
+- Line count only. Rejected because it misses branching and nesting risk.
+- No complexity metric. Rejected because hotspot prioritization benefits from structural risk.
+
+Consequences: the proxy is heuristic and language-sensitive; it must be explained and versioned; users must not treat it as a precise defect predictor.
+
+Verification: formula tests, per-language fixtures, and documentation of limitations.
