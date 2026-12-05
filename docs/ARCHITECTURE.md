@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: scaffold only. `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; repository scanning, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, and deterministic counters. Line profiling, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -78,8 +78,8 @@ Rationale: one-way dependencies make the core testable without a server or brows
 | Stage | Input | Output | Owner |
 | --- | --- | --- | --- |
 | 1. Parse arguments | `argv` strings | `Options` plain object | `src/cli/arguments.js` |
-| 2. Discover repository | Repository path | `FileRecord[]` + scan counters | `src/core/scanner` |
-| 3. Profile files | `FileRecord[]` | Enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
+| 2. Discover repository | Repository path | `RepositoryDiscovery` + scan counters | `src/core/scanner` |
+| 3. Profile files | `RepositoryDiscovery.files` | Enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
 | 4. Parse files | Text content or metadata | `SymbolRecord[]`, `ImportEdge[]`, diagnostics | `src/core/parser` |
 | 5. Resolve imports | Edges and file index | Graph nodes/edges, external nodes, unresolved diagnostics | `src/core/parser` + `src/core/graph` |
 | 6. Analyze graph | Graph | SCCs, cycles, blast radius, fan-in/fan-out | `src/core/graph` |
@@ -95,7 +95,8 @@ Rationale: one-way dependencies make the core testable without a server or brows
 ```text
 argv
   -> Options
-  -> RepositorySnapshot
+  -> RepositoryDiscovery (files, skipped entries, counters, diagnostics)
+       -> RepositorySnapshot
        -> FileRecord[] (path, language, size, lines, complexity)
        -> SymbolRecord[] + ImportEdge[]
        -> DependencyGraph (nodes, edges, SCCs, cycles, blast radius)
@@ -115,22 +116,45 @@ Every stage is a pure data transformation except stages 2, 4, and 7, which are c
 
 The deterministic payload is everything except run metadata. `AnalysisResult.run` may contain duration, Node.js version, and host information for diagnostics, but it is excluded from the content fingerprint, export determinism check, and SARIF output. This separation is what allows reproducible tests while still reporting useful operational context.
 
-## 5. Core data models (Target)
+## 5. Core data models (Discovery implemented; later models Target)
 
 All models are plain JSON-compatible data. Paths are normalized to relative POSIX separators (`\` is never emitted). Absolute paths are internal to adapters and must not appear in API responses, exports, or SARIF.
 
-### 5.1 `RepositorySnapshot`
+### 5.1 `RepositoryDiscovery`, `Diagnostic`, and `SkippedRecord` (Implemented)
+
+`discoverRepository(options)` returns `{ root, discovery }`. `root` is an absolute internal path used only for filesystem access; it is never serialized. `discovery` is JSON-compatible:
+
+| Field | Type | Meaning | Invariant |
+| --- | --- | --- | --- |
+| `schemaVersion` | string | Discovery schema version. | `1.0.0` for this shape. |
+| `repository` | object | Name, Git kind/HEAD/branch, dirty flag, root fingerprint. | No absolute root path; `dirty` is `null` until a later stage computes it. |
+| `configuration` | object | `maxFileBytes`, `sniffBytes`, `followSymlinks: false`, `ignoreCase: false`. | Records the limits used, so counts are explainable. |
+| `files` | `FileRecord[]` | Analyzable text files with metadata only. | Sorted by `path`; `lines`, `complexity`, and `contentHash` are `null` until profiling. |
+| `skipped` | `SkippedRecord[]` | Entries excluded by policy, with reason and size when known. | Sorted by `path`, then `reason`, then `detail`. |
+| `counters` | object | Discovery counters. | `discovered = included + ignored + binary + oversized + errors`. |
+| `languages` | object | Included file counts per language. | Keys sorted; counts reconcile with `files`. |
+| `diagnostics` | `Diagnostic[]` | Non-fatal per-entry problems. | Sorted by code, file, line, severity, message. |
+
+`Diagnostic`: `{ code, severity, message, file, line }`. `severity` is `error`, `warning`, or `info`; `file` is a repository-relative path or an ignore-source label; `line` is one-based or `null`.
+
+`SkippedRecord`: `{ path, reason, sizeBytes, detail, diagnostics }`. `reason` is one of `ignored`, `secret`, `binary`, `oversized`, `symlink`, `symlink-escape`, `broken-symlink`, `symlink-loop`, `unsupported`, `error`, `path-too-long`, or `unsupported-name`.
+
+Counters: `directories` (visited), `discovered` (non-directory entries inspected), `included`, `ignored`, `binary`, `oversized`, `errors`, plus informational subsets `ignoredDirectories`, `ignoredByRule`, `skippedSymlinks`, `skippedSecrets`, `skippedGitEntries`, `unsupported`, and `directoryErrors`. Informational counters are subsets or separate categories and are not added to the reconciliation equation.
+
+`FileRecord` is progressively enriched: discovery creates it with metadata and `null` profiling fields; the profiler stage fills `lines`, `complexity`, and `contentHash`. `files` contains only analyzable text files; binary, oversized, secret, ignored, symlink, and error entries are represented in `skipped` instead.
+
+### 5.2 `RepositorySnapshot`
 
 | Field | Type | Meaning | Invariant |
 | --- | --- | --- | --- |
 | `schemaVersion` | string | Result schema version. | Semver-like; breaking changes require a new major version. |
 | `repository` | object | Name, root fingerprint, Git HEAD, branch, dirty flag. | No absolute root path. |
-| `files` | `FileRecord[]` | Discovered and profiled files. | Sorted by `path`. |
+| `files` | `FileRecord[]` | Discovered and profiled files. | Sorted by `path`; profiling fields are `null` until stage 3. |
 | `counters` | object | Discovered, included, ignored, binary, oversized, errors. | `discovered = included + ignored + binary + oversized + errors`. |
 | `languages` | object | File counts per language. | Keys sorted; counts reconcile with `files`. |
 | `inputFingerprint` | string | Hash of normalized inputs and configuration. | Changes when any analyzed input or relevant config changes. |
 
-### 5.2 `FileRecord`
+### 5.3 `FileRecord`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -145,7 +169,9 @@ All models are plain JSON-compatible data. Paths are normalized to relative POSI
 | `contentHash` | string | Hash of file bytes for cache invalidation. |
 | `diagnostics` | `Diagnostic[]` | Per-file problems. |
 
-### 5.3 `SymbolRecord`
+During discovery `isBinary` and `isOversized` are `false` because excluded entries live in `SkippedRecord[]`; `lines`, `complexity`, and `contentHash` are `null` until profiling.
+
+### 5.4 `SymbolRecord`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -158,7 +184,7 @@ All models are plain JSON-compatible data. Paths are normalized to relative POSI
 | `exported` | boolean | Whether the symbol is exported. |
 | `language` | string | Source language. |
 
-### 5.4 `ImportEdge` and `DependencyGraph`
+### 5.5 `ImportEdge` and `DependencyGraph`
 
 `ImportEdge`:
 
@@ -188,7 +214,7 @@ All models are plain JSON-compatible data. Paths are normalized to relative POSI
 
 Invariants: every edge endpoint exists as a node; `resolved` is true exactly when `to` is a repository file; SCCs form a partition of graph nodes; cycles are sorted by their canonical node sequence; adjacency is derived and never contradicts `edges`.
 
-### 5.5 `CommitRecord` and `HistoryModel`
+### 5.6 `CommitRecord` and `HistoryModel`
 
 `CommitRecord`:
 
@@ -251,7 +277,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `threshold` | number | Configured concentration threshold. |
 | `rank` | integer | Deterministic rank. |
 
-### 5.6 `MetricsReport` and `AnalysisResult`
+### 5.7 `MetricsReport` and `AnalysisResult`
 
 `MetricsReport`:
 
@@ -281,7 +307,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `inputFingerprint` | string | Deterministic input hash. |
 | `run` | object | Non-deterministic operational metadata, excluded from fingerprints and exports. |
 
-### 5.7 API and export shapes (Target)
+### 5.8 API and export shapes (Target)
 
 The local server exposes versioned JSON under `/api/v1/`:
 
@@ -298,35 +324,51 @@ The local server exposes versioned JSON under `/api/v1/`:
 
 Error shape: `{ "error": { "code": string, "message": string } }`. Codes are stable and documented. Messages must not contain absolute paths or repository contents beyond the local user's request.
 
-## 6. Algorithms by module (Target)
+## 6. Algorithms by module (Discovery implemented; later modules Target)
 
-### 6.1 Scanner
+### 6.1 Scanner (Discovery implemented; profiling Target)
 
 Purpose: deterministic repository discovery and static profiling.
 
-Algorithm:
+Discovery algorithm:
 
-1. Resolve the repository root and validate that it contains Git metadata.
-2. Read ignore rules and built-in defaults.
-3. Walk directories iteratively with a stack. Sort directory entries before processing.
-4. Classify each entry: file, directory, symlink, or special.
-5. Apply ignore rules, binary detection, and size limits.
-6. Read eligible text files within the size cap and compute line classes.
-7. Compute the complexity proxy.
-8. Sort files by normalized path and aggregate directory rollups.
+1. Resolve the caller-provided path with `realpath`; require an existing directory. An explicitly supplied root symlink is resolved, but symlinks encountered during the walk are not.
+2. Walk upward to the nearest ancestor containing a `.git` directory or a worktree `.git` file. A `.git` symlink is not accepted as metadata.
+3. Read Git metadata directly: worktree `gitdir:` pointer, `HEAD`, the loose ref, then `packed-refs`. Ref names are validated as repository-relative paths (no `.`/`..` segments, backslashes, or control characters) before they are used for filesystem access. Missing or malformed metadata is a diagnostic; `head` and/or `branch` become `null`.
+4. Build the ignore rule set in precedence order: built-in `.git/` and `node_modules/`, `.git/info/exclude`, then each directory's `.gitignore` from the root downward.
+5. Walk with an explicit stack. Sort directory entries with a code-unit comparator. Use `lstat` only; never follow symlinks.
+6. Classify each entry: `.git` metadata, symlink, directory, special file, or regular file.
+7. For directories, evaluate directory-only ignore rules. Prune ignored directories and do not read their `.gitignore`.
+8. For regular files, apply ignore rules, then the secret-file policy, then the byte limit. Secret-like files are never opened.
+9. Read at most `min(size, sniffBytes)` bytes and classify a NUL byte as binary. Empty files are text.
+10. Classify language from the normalized path and emit metadata-only `FileRecord`s.
+11. Sort files, skipped records, diagnostics, and language keys; compute the root fingerprint.
 
-Complexity: `O(F + B)` time where `F` is the number of files and `B` is the number of bytes read; `O(F + D)` memory where `D` is the number of directories. Directory entries are sorted, so traversal is deterministic regardless of file-system order.
+Complexity: `O(F + D + S + F * R)` time, where `F` is files, `D` is directories, `S` is sniffed bytes, and `R` is the number of active ignore rules; `O(F + D + R)` memory. Directory entries are sorted, so traversal is deterministic regardless of file-system order. Ignore matching is linear in the number of active rules per entry.
+
+Ignore matching: a hand-written gitignore subset supports comments, negation, anchoring, directory-only patterns, `*`, `?`, `**`, and character classes. The last matching rule wins. Matching is case-sensitive on every platform. Unsupported syntax is a diagnostic, not a crash; an invalid pattern is treated literally or skipped, and the scan continues.
 
 Edge cases and failure modes:
 
-- Empty repository: valid snapshot with zero files and explicit counters.
-- Permission denied: record a diagnostic with the relative path and continue where possible.
-- Symlink: do not follow; record a counter and a diagnostic.
-- Binary or oversized file: skip content analysis; keep metadata and counters.
-- Invalid ignore pattern: report a diagnostic; do not abort the scan.
-- Path separators: normalize to POSIX; reject null bytes.
+- Empty repository: valid discovery with zero files and explicit counters.
+- Root path missing, a file, or containing a null byte: `INVALID_REPOSITORY`.
+- No `.git` directory or worktree pointer: `NOT_A_GIT_REPOSITORY`.
+- `.git` symlink: not accepted; the upward search continues.
+- Worktree `.git` file with a missing or invalid `gitdir`: `GIT_METADATA_INVALID`, `head: null`, static analysis continues.
+- Unborn branch or unresolved ref: `GIT_REF_UNRESOLVED`, `head: null`.
+- Malformed HEAD ref (backslash, `.`/`..` segment, control character): `GIT_METADATA_INVALID`, `head: null`, static analysis continues.
+- Permission denied on an entry: `SCAN_STAT_FAILED` or `SCAN_READ_FAILED`, error counter, scan continues.
+- Permission denied on a directory: `SCAN_DIRECTORY_READ_FAILED`, directory error counter, scan continues.
+- Unreadable ignore file: `SCAN_IGNORE_READ_FAILED`, scan continues without that file.
+- Invalid ignore pattern: `INVALID_IGNORE_PATTERN` or `IGNORE_PATTERN_TOO_LONG`, scan continues.
+- Symlink: never followed; skipped with `symlink`, `symlink-escape`, `broken-symlink`, or `symlink-loop` reason and diagnostic.
+- Secret-like file: skipped before any content read; `skippedSecrets` counter.
+- Binary file: NUL byte in the sniffed prefix; `binary` counter and skipped record.
+- Oversized file: configured byte limit; `oversized` counter and skipped record.
+- Unsupported file type or unrepresentable name: skipped with an explicit reason.
+- Path separators: normalized to POSIX; null bytes and `..` segments are rejected.
 
-Trade-offs: a hand-written walker and line classifier avoid runtime dependencies and keep behavior inspectable. The cost is incomplete support for every ignore-file glob and language-specific comment syntax. Unsupported cases are reported as diagnostics rather than silently misclassified.
+Trade-offs: a hand-written walker and ignore matcher avoid runtime dependencies and keep behavior inspectable. The cost is incomplete gitignore coverage (no global excludes or `core.excludesFile`), case-sensitive matching on every platform, and no re-inclusion inside a pruned directory. `lstat` plus a bounded sniff avoids following links and reading whole files, at the cost of classifying UTF-16 text as binary and missing NUL bytes beyond the sniff window. Secret-like files are excluded by name policy rather than content inspection, which may skip harmless files such as `.env.example`; this is deliberate and documented. Shelling out to `git ls-files` was rejected because it adds a Git-version and locale dependency and would make discovery depend on the index rather than the working tree.
 
 ### 6.2 Parser
 
@@ -468,6 +510,10 @@ Trade-offs: a single aggregation layer is easier to explain and test, but it mus
 | I18 | Extensions consume versioned output and never mutate core state or the target repository. |
 | I19 | Run metadata is excluded from deterministic fingerprints and export comparisons. |
 | I20 | The working tree and Git index are never modified by analysis, mining, or diff inspection. |
+| I21 | Symbolic links are never followed during discovery; every symlink is skipped with a reason and diagnostic. |
+| I22 | Secret-like files are never opened for content; they are excluded by name policy and counted. |
+| I23 | Git metadata is read-only and never included as an analysis input. |
+| I24 | Ignore evaluation is case-sensitive, last-match-wins, and reports unsupported patterns as diagnostics. |
 
 ## 8. Failure modes and degradation
 
@@ -475,8 +521,16 @@ Trade-offs: a single aggregation layer is easier to explain and test, but it mus
 | --- | --- | --- | --- | --- |
 | Repository path does not exist or is not a directory | Filesystem check | Stop before analysis. | Actionable error. | `INVALID_REPOSITORY` / exit 1 |
 | Directory is not a Git repository | `.git` validation | Stop before analysis. | Explain that Git metadata is required. | `NOT_A_GIT_REPOSITORY` / exit 2 |
+| Repository limits or policy are invalid | Configuration validation | Stop before analysis. | Explain the invalid option. | `INVALID_CONFIGURATION` / exit 1 |
+| `.git` is a symbolic link | `lstat` check | Continue searching ancestors. | Treated as no Git metadata at that level. | `NOT_A_GIT_REPOSITORY` if none found |
+| Worktree `gitdir` is missing or invalid | Metadata read | Keep static analysis; set `head` to `null`. | Diagnostic with `.git` as the source. | `GIT_METADATA_INVALID` |
+| HEAD ref is unborn or unresolved | Loose ref then packed-refs | Keep static analysis; set `head` to `null`. | Diagnostic on `.git/HEAD`. | `GIT_REF_UNRESOLVED` |
+| HEAD ref is malformed or escapes the Git directory | Ref-name validation | Keep static analysis; set `head` to `null`. | Diagnostic on `.git/HEAD`. | `GIT_METADATA_INVALID` |
 | Git executable is unavailable | Spawn failure | Stop history mining; keep static analysis if possible. | Explain the missing dependency. | `GIT_UNAVAILABLE` / exit 2 |
-| Permission denied during scan | Filesystem error | Record a diagnostic and continue where possible. | File listed with an error state. | Diagnostic |
+| Permission denied during scan | Filesystem error | Record a diagnostic, increment `errors`, and continue where possible. | Entry listed in `skipped` with an error reason. | `SCAN_STAT_FAILED` / `SCAN_READ_FAILED` |
+| Permission denied on a directory | Directory read error | Record a diagnostic and continue with siblings. | Directory error counter. | `SCAN_DIRECTORY_READ_FAILED` |
+| Ignore file cannot be read | Filesystem error | Continue without that file's rules. | Diagnostic naming the ignore source. | `SCAN_IGNORE_READ_FAILED` |
+| Invalid ignore pattern | Pattern compiler | Treat literally or skip; continue. | Diagnostic with source and line. | `INVALID_IGNORE_PATTERN` |
 | Binary file | NUL-byte heuristic and size check | Skip content analysis; keep metadata. | Explicit binary counter. | Counter |
 | Oversized file | Configured byte limit | Skip content analysis; keep metadata. | Explicit oversized counter. | Counter |
 | Malformed source file | Parser diagnostic | Continue with other files. | File-level diagnostic. | `PARSE_ERROR` |
@@ -484,6 +538,9 @@ Trade-offs: a single aggregation layer is easier to explain and test, but it mus
 | Circular dependency | SCC detection | Report cycle; do not fail. | Cycle list and blast radius. | Graph data |
 | Empty repository | Scan result | Produce an empty snapshot. | Explicit empty state. | Success |
 | Symlink escape | Real-path check | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_ESCAPE` |
+| Broken or looping symlink | Real-path failure | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_BROKEN` / `SYMBOLIC_LINK_LOOP` |
+| Secret-like file | Name policy | Skip before any content read. | `skippedSecrets` counter. | Counter |
+| Unsupported file type or name | `lstat` / name check | Skip with an explicit reason. | `unsupported` counter. | `UNSUPPORTED_FILE_TYPE` |
 | Path traversal request | Static handler validation | Reject the request. | 400/404 without file contents. | `PATH_TRAVERSAL` |
 | Null byte in request path | Static handler validation | Reject the request. | 400 without file contents. | `INVALID_PATH` |
 | Port already in use | Server listen error | Stop with an actionable message. | Explain how to choose another port. | `PORT_IN_USE` / exit 2 |
@@ -499,7 +556,8 @@ Every row must have at least one deterministic test. A failure mode without a te
 
 | Operation | Target complexity | Notes |
 | --- | --- | --- |
-| Repository walk | `O(F + D)` | Sorted directory entries. |
+| Repository walk | `O(F + D + F * R)` | Sorted entries; `R` active ignore rules. |
+| Ignore match | `O(R)` per entry | Linear rule scan; last match wins. |
 | File profiling | `O(B)` | Bounded by size cap. |
 | Parsing | `O(B)` per file | Linear masking and scanning. |
 | Import resolution | `O(E * C)` | `E` edges, `C` candidates per specifier. |
@@ -571,6 +629,7 @@ Extension contract:
 | Fixture integration | Modules compose correctly on committed repositories. | Multi-language scan, circular dependencies, fixed Git history. |
 | Determinism | Repeated runs and shuffled inputs produce canonical output. | Run analysis twice and compare JSON; shuffle directory entries. |
 | Negative and adversarial | Malformed, empty, huge, binary, and unsafe inputs degrade correctly. | Truncated source, null byte path, symlink escape, empty repo. |
+| Scanner policy | Ignore, binary, size, secret, and symlink rules are explicit. | Ignore glob matrix, worktree and packed-refs metadata, unreadable entries, secret skip, symlink loop. |
 | Server safety | Static serving and API errors do not leak or escape. | Traversal, null byte, symlink, absolute path in error. |
 | Performance | Budgets are met and regressions are visible. | Scan, graph, search, memory benchmarks. |
 | Case-study reproducibility | Another person can reproduce reported numbers. | Pinned manifest and command checklist. |

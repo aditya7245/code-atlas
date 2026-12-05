@@ -30,6 +30,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0013 | Public-repository case studies at pinned revisions | Proposed (design; not implemented) |
 | ADR-0014 | File-level dependency graph by default | Accepted (design; implementation pending) |
 | ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted (design; implementation pending) |
+| ADR-0016 | Hand-written deterministic repository discovery | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -315,3 +316,23 @@ Alternatives considered:
 Consequences: the proxy is heuristic and language-sensitive; it must be explained and versioned; users must not treat it as a precise defect predictor.
 
 Verification: formula tests, per-language fixtures, and documentation of limitations.
+
+## ADR-0016: Hand-written deterministic repository discovery
+
+Status: Accepted.
+
+Context: Phase 1 requires repository discovery with root detection, `.git` validation, ignore handling, symlink policy, binary detection, and file-size limits. The project has zero runtime dependencies, and Git's ignore semantics are subtle enough that an incorrect shortcut would silently change which files are analyzed. Discovery must also be deterministic and must never mutate the target repository.
+
+Decision: implement discovery as a direct `lstat`-based walker. Resolve the caller path with `realpath`, walk upward to the nearest `.git` directory or worktree pointer, and read only `HEAD`, the active loose ref, `packed-refs`, and the worktree `gitdir` pointer. Build ignore rules from built-in defaults, `.git/info/exclude`, and each directory's `.gitignore` from the root downward, with last-match-wins semantics. Never follow symlinks encountered during the walk. Skip secret-like files by name before opening them. Read at most `min(size, sniffBytes)` bytes and classify a NUL byte as binary. Sort every output collection with a code-unit comparator and compute a root fingerprint from normalized file metadata.
+
+Alternatives considered:
+
+- `git ls-files` or another Git porcelain command. Rejected because it depends on the index rather than the working tree, adds a Git-version and locale dependency, and does not report the same ignore/binary/size policy as data.
+- The `ignore` npm package. Rejected because it is a runtime dependency and would import a second, less inspectable matching implementation.
+- Following symlinks. Rejected because it enables cycles, duplicate paths, and escapes outside the repository root, all of which undermine determinism and privacy.
+- Reading whole files for binary detection. Rejected because it makes discovery memory- and time-proportional to repository size rather than to the bounded sniff window.
+- Content-based secret detection. Rejected because it would require opening files that may contain secrets; a conservative name policy is safer and is documented as a limitation.
+
+Consequences: the ignore matcher covers a documented subset rather than every gitignore feature (no global excludes or `core.excludesFile`), matching is case-sensitive on every platform, secret-like but harmless files such as `.env.example` are skipped, and UTF-16 text is classified as binary by the NUL heuristic. These limits are explicit in `docs/ARCHITECTURE.md` and covered by tests. A future change that needs full gitignore compatibility must add an ADR and a replacement analysis.
+
+Verification: unit tests for root detection, worktree metadata, loose and packed refs, malformed refs, ignore precedence and wildcards, symlink escape/broken/loop handling, binary/oversized/secret policies, unreadable entries, and byte-identical repeated runs; plus a real scan of this repository through `discoverRepository`.

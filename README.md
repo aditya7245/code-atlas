@@ -6,7 +6,7 @@ CodeAtlas scans a local Git repository and computes source structure, dependency
 
 ## Status
 
-Foundation scaffold. See `ROADMAP.md` for the six-phase execution plan and `AGENTS.md` for engineering and visual rules.
+Phase 1 in progress. Repository discovery is implemented in `src/core/scanner`; line profiling, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. See `ROADMAP.md` for the six-phase execution plan and `AGENTS.md` for engineering and visual rules.
 
 ## Requirements
 

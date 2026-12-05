@@ -2,12 +2,16 @@
 
 Repository discovery and static profiling.
 
-Responsibilities:
+Implemented:
 
-- Detect the repository root and validate Git metadata.
-- Walk files with deterministic ordering and documented ignore rules.
-- Classify languages and detect binary or oversized files.
-- Compute total/source/blank/comment lines and directory rollups.
-- Produce a documented complexity proxy with explicit limitations.
+- Detect the repository root and validate Git metadata directly from `.git`.
+- Walk files with deterministic ordering, a documented gitignore subset, and explicit symlink policy.
+- Classify languages and detect binary, oversized, secret-like, and unsupported entries.
+- Produce metadata-only `FileRecord`s plus counters, skipped records, and diagnostics.
+
+Not implemented yet:
+
+- Total/source/blank/comment line counts and directory rollups.
+- The documented complexity proxy.
 
 All path handling must be normalized and safe against symlink escapes.
