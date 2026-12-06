@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, and deterministic counters. Line profiling, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, and a deterministic file tree with directory aggregates. Line profiling, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -79,7 +79,7 @@ Rationale: one-way dependencies make the core testable without a server or brows
 | --- | --- | --- | --- |
 | 1. Parse arguments | `argv` strings | `Options` plain object | `src/cli/arguments.js` |
 | 2. Discover repository | Repository path | `RepositoryDiscovery` + scan counters | `src/core/scanner` |
-| 3. Profile files | `RepositoryDiscovery.files` | Enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
+| 3. Build tree and profile files | `RepositoryDiscovery.files` | `FileTree` + enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
 | 4. Parse files | Text content or metadata | `SymbolRecord[]`, `ImportEdge[]`, diagnostics | `src/core/parser` |
 | 5. Resolve imports | Edges and file index | Graph nodes/edges, external nodes, unresolved diagnostics | `src/core/parser` + `src/core/graph` |
 | 6. Analyze graph | Graph | SCCs, cycles, blast radius, fan-in/fan-out | `src/core/graph` |
@@ -171,7 +171,40 @@ Counters: `directories` (visited), `discovered` (non-directory entries inspected
 
 During discovery `isBinary` and `isOversized` are `false` because excluded entries live in `SkippedRecord[]`; `lines`, `complexity`, and `contentHash` are `null` until profiling.
 
-### 5.4 `SymbolRecord`
+### 5.4 `FileTree` (Implemented)
+
+`buildFileTree(files)` projects discovery's metadata-only `FileRecord[]` into a tree. It is pure: no filesystem reads, no wall clock, and no mutation of its input. Paths are normalized to repository-relative POSIX form; absolute paths, null bytes, `.`/`..` segments, and trailing separators are rejected as diagnostics. Extension and language are re-derived from the normalized path; disagreements with the input record are diagnostics, and the path-derived values win.
+
+`FileTree`:
+
+| Field | Type | Meaning | Invariant |
+| --- | --- | --- | --- |
+| `schemaVersion` | string | Tree schema version. | `1.0.0` for this shape. |
+| `root` | `FileTreeNode` | Root directory node. | Always present; `path` is `""`. |
+| `counters` | object | `files`, `directories` (including root), `skipped`, `totalSizeBytes`, `maxDepth`. | Counts reconcile with the tree. |
+| `diagnostics` | `Diagnostic[]` | Invalid records, duplicate paths, conflicts, and overflow. | Sorted by code, file, line, severity, message. |
+
+`FileTreeNode` is either a directory or a file:
+
+- Directory: `{ type: "directory", path, name, depth, file: null, children: FileTreeNode[], aggregate: DirectoryAggregate }`.
+- File: `{ type: "file", path, name, depth, file: FileRecord, children: [] }`.
+
+`DirectoryAggregate`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `fileCount` | integer | All descendant files. |
+| `directFileCount` | integer | Files directly in this directory. |
+| `directoryCount` | integer | All descendant directories, excluding the directory itself. |
+| `directDirectoryCount` | integer | Direct child directories. |
+| `sizeBytes` | integer or null | Sum of descendant file sizes. Null with `TREE_SIZE_OVERFLOW` when the safe-integer range is exceeded. |
+| `languages` | object | Descendant file counts per language. Keys sorted. |
+| `extensions` | object | Descendant file counts per extension. Keys sorted; `""` is used for extensionless files. |
+| `lines` | object or null | Sum of `total`, `source`, `blank`, and `comment` when every descendant file has line counts. Null when any file lacks counts or the sum overflows. |
+
+Invariants: children are sorted by `name` with the code-unit comparator; every directory has an aggregate; `fileCount` equals the number of file descendants; language and extension counts sum to `fileCount`; `sizeBytes` and `lines` are null rather than partial when incomplete. The root is always present, even for an empty input. Empty directories that contain no included files are not represented because discovery records only analyzable files.
+
+### 5.5 `SymbolRecord`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -184,7 +217,7 @@ During discovery `isBinary` and `isOversized` are `false` because excluded entri
 | `exported` | boolean | Whether the symbol is exported. |
 | `language` | string | Source language. |
 
-### 5.5 `ImportEdge` and `DependencyGraph`
+### 5.6 `ImportEdge` and `DependencyGraph`
 
 `ImportEdge`:
 
@@ -214,7 +247,7 @@ During discovery `isBinary` and `isOversized` are `false` because excluded entri
 
 Invariants: every edge endpoint exists as a node; `resolved` is true exactly when `to` is a repository file; SCCs form a partition of graph nodes; cycles are sorted by their canonical node sequence; adjacency is derived and never contradicts `edges`.
 
-### 5.6 `CommitRecord` and `HistoryModel`
+### 5.7 `CommitRecord` and `HistoryModel`
 
 `CommitRecord`:
 
@@ -277,7 +310,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `threshold` | number | Configured concentration threshold. |
 | `rank` | integer | Deterministic rank. |
 
-### 5.7 `MetricsReport` and `AnalysisResult`
+### 5.8 `MetricsReport` and `AnalysisResult`
 
 `MetricsReport`:
 
@@ -307,7 +340,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `inputFingerprint` | string | Deterministic input hash. |
 | `run` | object | Non-deterministic operational metadata, excluded from fingerprints and exports. |
 
-### 5.8 API and export shapes (Target)
+### 5.9 API and export shapes (Target)
 
 The local server exposes versioned JSON under `/api/v1/`:
 

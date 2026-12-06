@@ -33,6 +33,12 @@ export {
   LANGUAGE_UNKNOWN,
   classifyFile,
 } from "./language.js";
+export {
+  FILE_TREE_SCHEMA_VERSION,
+  TREE_DIAGNOSTIC_CODES,
+  buildFileTree,
+  fingerprintFileTree,
+} from "./tree.js";
 export { GIT_METADATA_CODES, readGitMetadata } from "./git-metadata.js";
 export { createNodeFs } from "./node-fs.js";
 export {
