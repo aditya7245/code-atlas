@@ -31,6 +31,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0014 | File-level dependency graph by default | Accepted (design; implementation pending) |
 | ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted (design; implementation pending) |
 | ADR-0016 | Hand-written deterministic repository discovery | Accepted |
+| ADR-0017 | Line-based LOC and comment classification | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -336,3 +337,24 @@ Alternatives considered:
 Consequences: the ignore matcher covers a documented subset rather than every gitignore feature (no global excludes or `core.excludesFile`), matching is case-sensitive on every platform, secret-like but harmless files such as `.env.example` are skipped, and UTF-16 text is classified as binary by the NUL heuristic. These limits are explicit in `docs/ARCHITECTURE.md` and covered by tests. A future change that needs full gitignore compatibility must add an ADR and a replacement analysis.
 
 Verification: unit tests for root detection, worktree metadata, loose and packed refs, malformed refs, ignore precedence and wildcards, symlink escape/broken/loop handling, binary/oversized/secret policies, unreadable entries, and byte-identical repeated runs; plus a real scan of this repository through `discoverRepository`.
+
+## ADR-0017: Line-based LOC and comment classification
+
+Status: Accepted.
+
+Context: Phase 1 requires total, source, blank, and comment line counts with per-file and per-directory rollups. A full parser per language would add dependencies or a large hand-written grammar, and shelling out to `wc` would add platform, locale, and version variance. The project needs a deterministic, explainable definition that can be defended without claiming parser-grade accuracy.
+
+Decision: count lines by splitting on CRLF, CR, or LF, with a trailing newline not creating an extra line and an empty file having zero lines. Classify each line as source, comment, or blank using a per-language table of line-comment tokens and block-comment pairs. Track block-comment state across lines, skip quoted strings with backslash escapes, and support nested block comments for Haskell, Kotlin, Rust, and Swift. A line with code and a trailing comment is source; only comment-only lines are comments. Fill `contentHash` with SHA-256 of the raw bytes. Produce directory line rollups through the existing `buildFileTree` aggregate rather than a second aggregation algorithm. Reject missing, unreadable, non-regular, binary, oversized, and malformed inputs as diagnostics with null counts.
+
+Alternatives considered:
+
+- A full parser or tree-sitter dependency. Rejected because it violates the zero-dependency policy and adds build/version complexity for a metric that is explicitly a heuristic.
+- Shelling out to `wc` or another platform tool. Rejected because output and behavior vary by platform and locale, and it would not provide content hashes or structured diagnostics.
+- Counting every non-blank line as source. Rejected because comment-only files and comment-heavy files would be indistinguishable from code.
+- Counting a code line with a trailing comment as a comment line. Rejected because it would make categories overlap and require column-level attribution; source wins and the total remains exact.
+- Streaming line counts without reading whole files. Rejected for the initial cap because exact SHA-256 content hashes and simple deterministic code are more valuable than constant-memory behavior at the 1 MiB default limit.
+- `O_NOFOLLOW` opens. Rejected as the primary mechanism because it is not portable across every supported Node.js/platform combination; `lstat` plus a regular-file check is used instead, with the residual TOCTOU documented.
+
+Consequences: the profiler is deterministic and dependency-free, but it is not a parser. Multi-line template literals, regular-expression literals, here-documents, Python triple-quoted strings, and unusual nested comment syntax can be misclassified. The default file cap bounds memory, and larger files are reported rather than read. The `lstat`-then-read sequence has a documented residual race for a local attacker who can swap a path between calls. These limits are explicit in `docs/ARCHITECTURE.md` and covered by tests.
+
+Verification: unit tests for empty input, trailing newlines, CRLF/CR/LF, line/block/nested comments, strings containing comment markers, BOM handling, unterminated blocks, language-specific tokens, content hashes, missing/unreadable/non-regular/binary/oversized files, invalid paths and records, directory rollups, determinism across runs and input orders, and a real profile of this repository through `discoverRepository` plus `profileRepositoryLines`.

@@ -39,6 +39,12 @@ export {
   buildFileTree,
   fingerprintFileTree,
 } from "./tree.js";
+export {
+  PROFILE_DIAGNOSTIC_CODES,
+  PROFILE_SCHEMA_VERSION,
+  countLines,
+  profileRepositoryLines,
+} from "./profile.js";
 export { GIT_METADATA_CODES, readGitMetadata } from "./git-metadata.js";
 export { createNodeFs } from "./node-fs.js";
 export {

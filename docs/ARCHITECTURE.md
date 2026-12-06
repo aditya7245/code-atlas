@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, and a deterministic file tree with directory aggregates. Line profiling, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes. Complexity scoring, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -79,7 +79,7 @@ Rationale: one-way dependencies make the core testable without a server or brows
 | --- | --- | --- | --- |
 | 1. Parse arguments | `argv` strings | `Options` plain object | `src/cli/arguments.js` |
 | 2. Discover repository | Repository path | `RepositoryDiscovery` + scan counters | `src/core/scanner` |
-| 3. Build tree and profile files | `RepositoryDiscovery.files` | `FileTree` + enriched `FileRecord[]` with lines and complexity | `src/core/scanner` |
+| 3. Profile files and build tree | `RepositoryDiscovery.files` | Enriched `FileRecord[]` + `FileTree` with lines, content hashes, and later complexity | `src/core/scanner` |
 | 4. Parse files | Text content or metadata | `SymbolRecord[]`, `ImportEdge[]`, diagnostics | `src/core/parser` |
 | 5. Resolve imports | Edges and file index | Graph nodes/edges, external nodes, unresolved diagnostics | `src/core/parser` + `src/core/graph` |
 | 6. Analyze graph | Graph | SCCs, cycles, blast radius, fan-in/fan-out | `src/core/graph` |
@@ -97,7 +97,8 @@ argv
   -> Options
   -> RepositoryDiscovery (files, skipped entries, counters, diagnostics)
        -> RepositorySnapshot
-       -> FileRecord[] (path, language, size, lines, complexity)
+       -> FileRecord[] (path, language, size, lines, contentHash; complexity later)
+       -> FileTree (directory aggregates)
        -> SymbolRecord[] + ImportEdge[]
        -> DependencyGraph (nodes, edges, SCCs, cycles, blast radius)
        -> HistoryModel (commits, churn, hotspots, coupling, bus factor)
@@ -110,13 +111,13 @@ argv
             -> Case-study report
 ```
 
-Every stage is a pure data transformation except stages 2, 4, and 7, which are confined to explicit adapters. Adapters perform I/O and return plain data; they do not read the wall clock, access the network, or mutate global state.
+Every stage is a pure data transformation except stages 2, 3 (file reads), 4, and 7, which are confined to explicit adapters. Adapters perform I/O and return plain data; they do not read the wall clock, access the network, or mutate global state.
 
 ### 4.3 Determinism boundary
 
 The deterministic payload is everything except run metadata. `AnalysisResult.run` may contain duration, Node.js version, and host information for diagnostics, but it is excluded from the content fingerprint, export determinism check, and SARIF output. This separation is what allows reproducible tests while still reporting useful operational context.
 
-## 5. Core data models (Discovery implemented; later models Target)
+## 5. Core data models (Discovery, tree, and LOC profiling implemented; later models Target)
 
 All models are plain JSON-compatible data. Paths are normalized to relative POSIX separators (`\` is never emitted). Absolute paths are internal to adapters and must not appear in API responses, exports, or SARIF.
 
@@ -129,7 +130,7 @@ All models are plain JSON-compatible data. Paths are normalized to relative POSI
 | `schemaVersion` | string | Discovery schema version. | `1.0.0` for this shape. |
 | `repository` | object | Name, Git kind/HEAD/branch, dirty flag, root fingerprint. | No absolute root path; `dirty` is `null` until a later stage computes it. |
 | `configuration` | object | `maxFileBytes`, `sniffBytes`, `followSymlinks: false`, `ignoreCase: false`. | Records the limits used, so counts are explainable. |
-| `files` | `FileRecord[]` | Analyzable text files with metadata only. | Sorted by `path`; `lines`, `complexity`, and `contentHash` are `null` until profiling. |
+| `files` | `FileRecord[]` | Analyzable text files with metadata only. | Sorted by `path`; `lines` and `contentHash` are `null` until LOC profiling, and `complexity` is `null` until the complexity stage. |
 | `skipped` | `SkippedRecord[]` | Entries excluded by policy, with reason and size when known. | Sorted by `path`, then `reason`, then `detail`. |
 | `counters` | object | Discovery counters. | `discovered = included + ignored + binary + oversized + errors`. |
 | `languages` | object | Included file counts per language. | Keys sorted; counts reconcile with `files`. |
@@ -141,7 +142,7 @@ All models are plain JSON-compatible data. Paths are normalized to relative POSI
 
 Counters: `directories` (visited), `discovered` (non-directory entries inspected), `included`, `ignored`, `binary`, `oversized`, `errors`, plus informational subsets `ignoredDirectories`, `ignoredByRule`, `skippedSymlinks`, `skippedSecrets`, `skippedGitEntries`, `unsupported`, and `directoryErrors`. Informational counters are subsets or separate categories and are not added to the reconciliation equation.
 
-`FileRecord` is progressively enriched: discovery creates it with metadata and `null` profiling fields; the profiler stage fills `lines`, `complexity`, and `contentHash`. `files` contains only analyzable text files; binary, oversized, secret, ignored, symlink, and error entries are represented in `skipped` instead.
+`FileRecord` is progressively enriched: discovery creates it with metadata and `null` profiling fields; the LOC profiler fills `lines` and `contentHash`; the later complexity stage fills `complexity`. `files` contains only analyzable text files; binary, oversized, secret, ignored, symlink, and error entries are represented in `skipped` instead.
 
 ### 5.2 `RepositorySnapshot`
 
@@ -169,7 +170,7 @@ Counters: `directories` (visited), `discovered` (non-directory entries inspected
 | `contentHash` | string | Hash of file bytes for cache invalidation. |
 | `diagnostics` | `Diagnostic[]` | Per-file problems. |
 
-During discovery `isBinary` and `isOversized` are `false` because excluded entries live in `SkippedRecord[]`; `lines`, `complexity`, and `contentHash` are `null` until profiling.
+During discovery `isBinary` and `isOversized` are `false` because excluded entries live in `SkippedRecord[]`; `lines`, `complexity`, and `contentHash` are `null` until their respective profiling stages. A failed LOC profile leaves `lines` and `contentHash` as `null` and records the reason in `diagnostics`.
 
 ### 5.4 `FileTree` (Implemented)
 
@@ -204,7 +205,21 @@ During discovery `isBinary` and `isOversized` are `false` because excluded entri
 
 Invariants: children are sorted by `name` with the code-unit comparator; every directory has an aggregate; `fileCount` equals the number of file descendants; language and extension counts sum to `fileCount`; `sizeBytes` and `lines` are null rather than partial when incomplete. The root is always present, even for an empty input. Empty directories that contain no included files are not represented because discovery records only analyzable files.
 
-### 5.5 `SymbolRecord`
+### 5.5 `ProfileResult` (Implemented)
+
+`profileRepositoryLines({ root, files, fs, maxFileBytes })` is the LOC profiling adapter. It reads each discovered file once, verifies with `lstat` that the path is still a regular file, rejects NUL-containing bytes, decodes UTF-8, and returns enriched `FileRecord[]`. `root` is an absolute internal path used only for file I/O and is never serialized.
+
+| Field | Type | Meaning | Invariant |
+| --- | --- | --- | --- |
+| `schemaVersion` | string | Profile schema version. | `1.0.0` for this shape. |
+| `files` | `FileRecord[]` | Enriched records, including records whose profile failed. | Sorted by `path`, then language, extension, size, content hash, and canonical JSON; failed records have `lines` and `contentHash` null. |
+| `counters` | object | `files`, `profiled`, `failed`, `total`, `source`, `blank`, `comment`. | `profiled + failed = files`; line totals sum only successful profiles. |
+| `configuration` | object | `maxFileBytes` used for this run. | Records the limit so counts are explainable. |
+| `diagnostics` | `Diagnostic[]` | Record-level and path-level problems. | Sorted by code, file, line, severity, message. Per-file problems live in `FileRecord.diagnostics`. |
+
+Invariants: `lines.total = lines.source + lines.blank + lines.comment`; `contentHash` is the SHA-256 of the raw file bytes; output contains no absolute paths; the input records are not mutated. Per-directory line rollups are produced by `buildFileTree` from these enriched records, so there is one canonical aggregation implementation. A directory aggregate's `lines` is null when any descendant lacks line counts.
+
+### 5.6 `SymbolRecord`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -217,7 +232,7 @@ Invariants: children are sorted by `name` with the code-unit comparator; every d
 | `exported` | boolean | Whether the symbol is exported. |
 | `language` | string | Source language. |
 
-### 5.6 `ImportEdge` and `DependencyGraph`
+### 5.7 `ImportEdge` and `DependencyGraph`
 
 `ImportEdge`:
 
@@ -247,7 +262,7 @@ Invariants: children are sorted by `name` with the code-unit comparator; every d
 
 Invariants: every edge endpoint exists as a node; `resolved` is true exactly when `to` is a repository file; SCCs form a partition of graph nodes; cycles are sorted by their canonical node sequence; adjacency is derived and never contradicts `edges`.
 
-### 5.7 `CommitRecord` and `HistoryModel`
+### 5.8 `CommitRecord` and `HistoryModel`
 
 `CommitRecord`:
 
@@ -310,7 +325,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `threshold` | number | Configured concentration threshold. |
 | `rank` | integer | Deterministic rank. |
 
-### 5.8 `MetricsReport` and `AnalysisResult`
+### 5.9 `MetricsReport` and `AnalysisResult`
 
 `MetricsReport`:
 
@@ -340,7 +355,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `inputFingerprint` | string | Deterministic input hash. |
 | `run` | object | Non-deterministic operational metadata, excluded from fingerprints and exports. |
 
-### 5.9 API and export shapes (Target)
+### 5.10 API and export shapes (Target)
 
 The local server exposes versioned JSON under `/api/v1/`:
 
@@ -357,9 +372,9 @@ The local server exposes versioned JSON under `/api/v1/`:
 
 Error shape: `{ "error": { "code": string, "message": string } }`. Codes are stable and documented. Messages must not contain absolute paths or repository contents beyond the local user's request.
 
-## 6. Algorithms by module (Discovery implemented; later modules Target)
+## 6. Algorithms by module (Discovery, tree, and LOC profiling implemented; later modules Target)
 
-### 6.1 Scanner (Discovery implemented; profiling Target)
+### 6.1 Scanner (Discovery and LOC profiling implemented; complexity Target)
 
 Purpose: deterministic repository discovery and static profiling.
 
@@ -402,6 +417,40 @@ Edge cases and failure modes:
 - Path separators: normalized to POSIX; null bytes and `..` segments are rejected.
 
 Trade-offs: a hand-written walker and ignore matcher avoid runtime dependencies and keep behavior inspectable. The cost is incomplete gitignore coverage (no global excludes or `core.excludesFile`), case-sensitive matching on every platform, and no re-inclusion inside a pruned directory. `lstat` plus a bounded sniff avoids following links and reading whole files, at the cost of classifying UTF-16 text as binary and missing NUL bytes beyond the sniff window. Secret-like files are excluded by name policy rather than content inspection, which may skip harmless files such as `.env.example`; this is deliberate and documented. Shelling out to `git ls-files` was rejected because it adds a Git-version and locale dependency and would make discovery depend on the index rather than the working tree.
+
+LOC profiling algorithm:
+
+1. Validate the root, file array, filesystem adapter, and positive `maxFileBytes` limit; invalid options fail with a stable `RepositoryError`.
+2. Normalize each record path to repository-relative POSIX form. Absolute paths, null bytes, `.`/`..` segments, trailing separators, and overlong paths are diagnostics, not crashes.
+3. Skip records already marked `isBinary` or `isOversized` without opening them.
+4. `lstat` the absolute target. Missing, unreadable, non-regular, and symbolic-link targets produce a diagnostic and leave `lines` and `contentHash` null; symbolic links are never followed.
+5. Reject targets larger than `maxFileBytes`, then read the bytes once.
+6. Reject NUL-containing bytes as binary. Otherwise compute `contentHash` as SHA-256 of the raw bytes, decode UTF-8, and strip a leading BOM.
+7. Split text on CRLF, CR, or LF. A trailing newline does not create an extra empty line; an empty file has zero lines.
+8. Classify each line as source, comment, or blank using the language's comment profile, then sort files and diagnostics with code-unit comparators.
+
+Line-count definition: `total` is the number of split lines; `source` counts lines containing code or a string literal outside a comment; `comment` counts lines containing only whitespace and/or comment text, including blank-looking lines inside a block comment; `blank` counts lines containing only whitespace outside a comment. The invariant is `total = source + blank + comment`.
+
+Comment heuristic: each language has line-comment tokens (for example `//`, `#`, `--`, `;`) and block-comment pairs (for example `/* ... */`, `<!-- ... -->`, `--[[ ... ]]`). The scanner tracks block-comment state across lines, skips quoted strings with backslash escapes, and supports nested block comments for Haskell, Kotlin, Rust, and Swift. It does not parse template literals, regular-expression literals, here-documents, Python triple-quoted strings, or language grammar. A line with code followed by a comment is a source line; only comment-only lines count as comments. An unterminated block comment marks the remaining lines as comments and emits `PROFILE_UNTERMINATED_BLOCK_COMMENT`.
+
+Complexity: `O(B + L * T)` time and `O(B)` memory per file, where `B` is file size, `L` is line count, and `T` is the number of comment tokens for the language. The default 1 MiB file cap bounds memory; larger files are reported rather than read. Directory rollups are computed by `buildFileTree` in `O(F + D)` time over the enriched records.
+
+LOC edge cases and failure modes:
+
+- Empty file: zero lines in every category.
+- Missing file between discovery and profiling: `PROFILE_FILE_MISSING`, null counts.
+- Permission denied: `PROFILE_STAT_FAILED` or `PROFILE_READ_FAILED`, null counts, analysis continues.
+- Symbolic link or non-regular file: `PROFILE_NOT_REGULAR_FILE`, never followed.
+- File grows beyond the profiling limit: `PROFILE_FILE_TOO_LARGE`, null counts.
+- NUL byte in content: `PROFILE_BINARY_CONTENT`, null counts.
+- Invalid path or record: `PROFILE_INVALID_PATH`, `PROFILE_PATH_TOO_LONG`, or `PROFILE_INVALID_FILE_RECORD`; no absolute path is emitted.
+- Unterminated block comment: remaining lines counted as comments plus a warning.
+- UTF-8 BOM: stripped before counting.
+- CRLF, CR, and LF: treated as line breaks; a trailing break does not add a line.
+- Invalid UTF-8: decoded with replacement characters; line counts are unaffected except in rare byte sequences that contain line-break bytes.
+- Duplicate paths: preserved and canonically sorted; `buildFileTree` reports duplicates.
+
+LOC trade-offs: a line-based lexical heuristic is deterministic, dependency-free, and fast, but it is not a parser and will misclassify unusual constructs such as multi-line template literals or here-documents. Reading whole files up to a fixed cap is simpler than streaming and gives exact content hashes, at the cost of memory proportional to the cap. `lstat` followed by `readFile` is not a race-free `O_NOFOLLOW` open on every platform; a local attacker who can swap a path between the two calls is outside the current threat model, and this residual TOCTOU is documented rather than hidden. Counting a code line with a trailing comment as source (rather than splitting the line) keeps the categories mutually exclusive and the total exact; the alternative would require column-level attribution and a more complex, less explainable model.
 
 ### 6.2 Parser
 
