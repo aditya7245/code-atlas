@@ -327,17 +327,31 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 
 ### 5.9 `MetricsReport` and `AnalysisResult`
 
-`MetricsReport`:
+`MetricsReport` is implemented in `src/core/metrics` for scanner, LOC profiler, and complexity profiler inputs; parser, graph, and history sections are reserved for Phases 2 and 3 and emit explicit unavailable metrics when their input is absent.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `schemaVersion` | string | Metrics schema version. |
-| `snapshotId` | string | Input fingerprint of the analyzed snapshot. |
-| `sections` | object | Scanner, parser, graph, history, and aggregate metrics. |
-| `metrics` | `Metric[]` | Each with `id`, `label`, `value`, `unit`, `source`, `explanation`, and optional `rank`. |
-| `counters` | object | Reconciliation counters. |
-| `diagnostics` | `Diagnostic[]` | Non-fatal problems. |
-| `formulaVersions` | object | Versions of every scoring and normalization formula. |
+| `schemaVersion` | string | Metrics schema version. | `1.0.0` for this shape. |
+| `snapshotId` | string | Input fingerprint of the analyzed snapshot (the repository root fingerprint). | Never an absolute path. |
+| `sections` | object | Scanner, profile, complexity, parser, graph, history, and aggregate metrics, in canonical order. | Missing inputs yield an unavailable metric with a `null` value, never a fabricated zero. |
+| `metrics` | `Metric[]` | All section metrics flattened, sorted by `compareMetrics`. Each with `id`, `label`, `value`, `unit`, `source`, `explanation`, and optional `rank`. | Total order; sorting does not depend on input order. |
+| `counters` | object | Reconciliation counters, keys sorted. | `discovered = included + ignored + binary + oversized + errors`. |
+| `diagnostics` | `Diagnostic[]` | Non-fatal problems, including missing-section and division-by-zero diagnostics. | Sorted by `compareDiagnostics`. |
+| `formulaVersions` | object | Versions of every scoring and normalization formula. | Includes `metrics`; complexity reports `complexity.formulaVersion`. |
+
+`Metric`:
+
+| Field | Type | Meaning | Invariant |
+| --- | --- | --- | --- |
+| `id` | string | Dotted stable identifier, e.g. `scanner.files.included`. | Non-empty, no null bytes; code-unit sortable. |
+| `label` | string | Human-readable label. | Non-empty. |
+| `value` | number, string, boolean, or null | The measured value. | `null` means unavailable; never coerced to `0`. Finite when numeric. |
+| `unit` | string | Unit of the value, e.g. `files`, `lines`, `percent`, `score`. | Non-empty. |
+| `source` | string | Pipeline stage that produced the value, e.g. `scanner`, `profile`, `aggregate`. | Non-empty. |
+| `explanation` | string | How the value was computed. | Non-empty. |
+| `rank` | integer or undefined | Competition rank within the section (value descending, id tie-break). | Undefined for non-numeric values; ties share a rank. |
+
+`AnalysisResult` (section 4.2 stage 9) assembles `MetricsReport` under `analysis.metrics`. The CLI emits a versioned `MetricsReport` as JSON; metric sections and the flattened array use the stable comparators defined here so CLI tables and JSON output order identically.
 
 `AnalysisResult`:
 
@@ -374,7 +388,7 @@ Error shape: `{ "error": { "code": string, "message": string } }`. Codes are sta
 
 ## 6. Algorithms by module (Discovery, tree, and LOC profiling implemented; later modules Target)
 
-### 6.1 Scanner (Discovery and LOC profiling implemented; complexity Target)
+### 6.1 Scanner (Discovery, LOC profiling, and complexity profiling implemented)
 
 Purpose: deterministic repository discovery and static profiling.
 
@@ -588,24 +602,28 @@ Trade-offs: Git is the source of truth for history, but its output formats vary 
 
 Purpose: combine module outputs into a single labeled, sourced, normalized report.
 
+Status: implemented for scanner, LOC profiler, and complexity profiler inputs in `src/core/metrics`. Parser, graph, and history sections are reserved for Phases 2-3 and emit explicit unavailable metrics until their inputs exist.
+
 Algorithm:
 
-1. Collect metrics from scanner, parser, graph, and history.
-2. Normalize scores using the documented formula and fixed precision.
-3. Attach `label`, `unit`, `source`, and `explanation` to every metric.
-4. Sort metrics and rankings with explicit comparators.
-5. Record formula versions and input fingerprints.
+1. Collect inputs from discovery counters/languages, the LOC profiler, and the complexity profiler (parser, graph, and history are placeholders until their phases land).
+2. Build one metric per counted quantity with a dotted id (`<section>.<group>.<name>`, e.g. `scanner.files.included`, `aggregate.lines.sourcePercent`), a label, a unit, the producing stage as source, and an explanation.
+3. Normalize derived values with fixed-precision rounding (`roundValue`) before serialization.
+4. Order sections by a fixed canonical list (scanner, profile, complexity, parser, graph, history, aggregate) and sort metrics with `compareMetrics`: id, then label, then source, then value — a total order independent of input order.
+5. Assign competition ranks within each section by value descending with an id tie-break; non-numeric values are unranked.
+6. Record every formula version in `formulaVersions`; reports never mix formula versions.
 
 Complexity: `O(M log M)` for sorting `M` metrics; otherwise linear in input size.
 
 Edge cases and failure modes:
 
-- Missing input section: emit an explicit empty or unavailable metric, not a zero that looks real.
-- Division by zero: define a documented neutral value and a diagnostic.
+- Missing input section: emit an explicit unavailable metric with a `null` value plus a `METRICS_MISSING_SECTION` diagnostic, never a fabricated zero.
+- Invalid metric entry: drop it and report a `METRICS_INVALID_METRIC` diagnostic; analysis continues.
+- Division by zero: emit a `null` value plus a `METRICS_DIVISION_BY_ZERO` diagnostic.
 - Floating-point noise: round to a fixed number of decimal places before serialization.
 - Conflicting formulas: version every formula; never mix versions in one report.
 
-Trade-offs: a single aggregation layer is easier to explain and test, but it must not hide provenance. Every value carries its source and formula version so a reviewer can trace it back.
+Trade-offs: a single aggregation layer is easier to explain and test, but it must not hide provenance. Every value carries its source and formula version so a reviewer can trace it back. Flattening all sections into one sorted `metrics` array makes CLI tables and JSON output share a single ordering; the canonical section order in `sections` preserves grouping for readers.
 
 ## 7. Invariants and determinism contract
 
@@ -635,6 +653,10 @@ Trade-offs: a single aggregation layer is easier to explain and test, but it mus
 | I22 | Secret-like files are never opened for content; they are excluded by name policy and counted. |
 | I23 | Git metadata is read-only and never included as an analysis input. |
 | I24 | Ignore evaluation is case-sensitive, last-match-wins, and reports unsupported patterns as diagnostics. |
+| I25 | Every metric carries `id`, `label`, `value`, `unit`, `source`, and `explanation`; `null` means unavailable and is never coerced to `0`. |
+| I26 | Metrics sections follow the canonical order and the flattened metrics array is sorted by `compareMetrics`, a total order independent of input order. |
+| I27 | Ranks use competition ranking within a section; non-numeric values are unranked. |
+| I28 | Derived values are rounded to fixed precision before serialization, and every formula version is recorded in `formulaVersions`. |
 
 ## 8. Failure modes and degradation
 
@@ -662,6 +684,9 @@ Trade-offs: a single aggregation layer is easier to explain and test, but it mus
 | Broken or looping symlink | Real-path failure | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_BROKEN` / `SYMBOLIC_LINK_LOOP` |
 | Secret-like file | Name policy | Skip before any content read. | `skippedSecrets` counter. | Counter |
 | Unsupported file type or name | `lstat` / name check | Skip with an explicit reason. | `unsupported` counter. | `UNSUPPORTED_FILE_TYPE` |
+| Invalid metric entry | Metric validation | Drop the metric and record a diagnostic; analysis continues. | Report omits the invalid metric. | `METRICS_INVALID_METRIC` |
+| Division by zero in a derived metric | `safeDivide` check | Emit a `null` value plus a `METRICS_DIVISION_BY_ZERO` diagnostic. | Null value, never a fabricated zero. | `METRICS_DIVISION_BY_ZERO` |
+| Missing analysis section | Input check | Emit an unavailable metric with a `null` value plus a `METRICS_MISSING_SECTION` diagnostic. | Null value with an explanation. | `METRICS_MISSING_SECTION` |
 | Path traversal request | Static handler validation | Reject the request. | 400/404 without file contents. | `PATH_TRAVERSAL` |
 | Null byte in request path | Static handler validation | Reject the request. | 400 without file contents. | `INVALID_PATH` |
 | Port already in use | Server listen error | Stop with an actionable message. | Explain how to choose another port. | `PORT_IN_USE` / exit 2 |

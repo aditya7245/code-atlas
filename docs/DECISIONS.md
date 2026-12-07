@@ -32,6 +32,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted |
 | ADR-0016 | Hand-written deterministic repository discovery | Accepted |
 | ADR-0017 | Line-based LOC and comment classification | Accepted |
+| ADR-0018 | Deterministic metrics aggregation with stable ordering | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -358,3 +359,22 @@ Alternatives considered:
 Consequences: the profiler is deterministic and dependency-free, but it is not a parser. Multi-line template literals, regular-expression literals, here-documents, Python triple-quoted strings, and unusual nested comment syntax can be misclassified. The default file cap bounds memory, and larger files are reported rather than read. The `lstat`-then-read sequence has a documented residual race for a local attacker who can swap a path between calls. These limits are explicit in `docs/ARCHITECTURE.md` and covered by tests.
 
 Verification: unit tests for empty input, trailing newlines, CRLF/CR/LF, line/block/nested comments, strings containing comment markers, BOM handling, unterminated blocks, language-specific tokens, content hashes, missing/unreadable/non-regular/binary/oversized files, invalid paths and records, directory rollups, determinism across runs and input orders, and a real profile of this repository through `discoverRepository` plus `profileRepositoryLines`.
+
+## ADR-0018: Deterministic metrics aggregation with stable ordering
+
+Status: Accepted.
+
+Context: Phase 1 needs to turn scanner, profiler, and complexity output into a single labeled, sourced report with stable ordering for CLI tables and JSON output. The aggregation must not fabricate values for missing data, must not leak absolute paths, and must be byte-identical across runs.
+
+Decision: implement `src/core/metrics` as a pure aggregation layer. Every metric carries `id`, `label`, `value`, `unit`, `source`, and `explanation`; `null` means unavailable and is never coerced to `0`. Metric ids use a dotted section-group-name convention (`scanner.files.included`, `aggregate.lines.sourcePercent`). Sections follow a fixed canonical order; the flattened metrics array sorts by `compareMetrics` (id, label, source, value), a total order. Ranks use competition ranking within a section. Derived values round to fixed precision before serialization, and every formula version is recorded in `formulaVersions`. Missing input sections emit an unavailable metric plus a `METRICS_MISSING_SECTION` diagnostic; division by zero yields `null` plus `METRICS_DIVISION_BY_ZERO`; invalid entries are dropped with a `METRICS_INVALID_METRIC` diagnostic.
+
+Alternatives considered:
+
+- Fabricate zeros for missing inputs. Rejected because a zero looks like a measured value and would mislead readers; an explicit unavailable metric with a diagnostic is honest and testable.
+- Rank metrics globally by value. Rejected because metrics carry different units; cross-unit ranking is meaningless, so ranks are scoped to sections.
+- Rank with distinct positions for ties. Rejected because competition ranking is the standard, explainable interpretation of "rank" and remains deterministic with an id tie-break.
+- Let value rounding happen per stage. Rejected; rounding exactly once at emission, with precision recorded in `formulaVersions`, avoids double-rounding drift.
+
+Consequences: the flattened array duplicates section membership (each metric lives in both `sections` and `metrics`), which is intentional — tables and JSON output share one ordering while readers retain grouping. Parser, graph, and history metrics are not yet produced; their sections emit unavailable metrics until Phases 2-3.
+
+Verification: unit tests for metric contracts, section and metric ordering, ranks, rounding, missing-section and division-by-zero diagnostics, no absolute paths in output, determinism across runs and input orders, plus a CLI end-to-end test that scans this repository and compares two runs byte-for-byte.
