@@ -43,7 +43,7 @@ test("package metadata is honest and dependency-free", () => {
   assert.equal(packageJson.license, "MIT");
   assert.deepEqual(packageJson.dependencies, {});
   assert.deepEqual(packageJson.devDependencies, {});
-  assert.equal(packageJson.scripts.test, "node --test");
+  assert.equal(packageJson.scripts.test, "node test/setup.js && node --test test/**/*.test.js");
 });
 
 test("CLI entry point is present and executable", () => {

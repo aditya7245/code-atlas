@@ -20,8 +20,8 @@
   },
   "scripts": {
     "start": "node bin/cli.js",
-    "test": "node --test",
-    "test:watch": "node --test --watch"
+    "test": "node test/setup.js && node --test test/**/*.test.js",
+    "test:watch": "node --test --watch test/**/*.test.js"
   },
   "files": [
     "bin",

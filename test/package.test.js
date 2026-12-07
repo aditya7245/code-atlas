@@ -57,8 +57,8 @@ test("published files are limited to runtime code and the README", () => {
 
 test("scripts expose the required local workflows", () => {
   assert.equal(packageJson.scripts.start, "node bin/cli.js");
-  assert.equal(packageJson.scripts.test, "node --test");
-  assert.equal(packageJson.scripts["test:watch"], "node --test --watch");
+  assert.equal(packageJson.scripts.test, "node test/setup.js && node --test test/**/*.test.js");
+  assert.equal(packageJson.scripts["test:watch"], "node --test --watch test/**/*.test.js");
 });
 
 test("package has no runtime or development dependencies", () => {

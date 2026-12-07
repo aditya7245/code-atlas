@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { formatHelp, formatVersion } from "../../src/cli/arguments.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const fixtureScanBasic = fileURLToPath(new URL("../../test/fixtures/scan-basic", import.meta.url));
 const cliPath = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
 const packageJson = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -92,7 +93,7 @@ test("valid options with a repository start the local server instead of reportin
   const { spawn } = await import("node:child_process");
   const port = 4199;
 
-  const child = spawn(process.execPath, [cliPath, "--port", String(port), "--host", "127.0.0.1", "--no-open", root], {
+  const child = spawn(process.execPath, [cliPath, "--port", String(port), "--host", "127.0.0.1", "--no-open", fixtureScanBasic], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -135,7 +136,7 @@ test("double dash treats the following token as the repository path", () => {
 });
 
 test("a repository argument with --json emits a JSON metrics report", () => {
-  const result = run("--json", root);
+  const result = run("--json", fixtureScanBasic);
 
   assert.equal(result.status, 0);
   assert.equal(result.stderr, "");
@@ -184,7 +185,7 @@ test("a repository argument with --json emits a JSON metrics report", () => {
 });
 
 test("the default run emits a compact metrics table", () => {
-  const result = run(root);
+  const result = run(fixtureScanBasic);
 
   assert.equal(result.status, 0);
   assert.equal(result.stderr, "");
@@ -201,19 +202,19 @@ test("the default run emits a compact metrics table", () => {
   assert.ok(result.stdout.includes("profile.lines.total"));
 
   // No absolute machine paths leak into terminal output.
-  assert.ok(!result.stdout.includes(root));
+  assert.ok(!result.stdout.includes(fixtureScanBasic));
   assert.ok(!result.stdout.includes("/Users"));
   assert.ok(!result.stdout.includes("C:\\"));
 
   // Default output is deterministic across runs.
-  const second = run(root);
+  const second = run(fixtureScanBasic);
   assert.equal(second.status, 0);
   assert.equal(result.stdout, second.stdout);
 });
 
 test("--json output is deterministic across runs", () => {
-  const first = run("--json", root);
-  const second = run("--json", root);
+  const first = run("--json", fixtureScanBasic);
+  const second = run("--json", fixtureScanBasic);
 
   assert.equal(first.status, 0);
   assert.equal(second.status, 0);
@@ -232,8 +233,8 @@ function compareMetricIds(a, b) {
 }
 
 test("repository analysis output is deterministic across runs", () => {
-  const first = run(root);
-  const second = run(root);
+  const first = run(fixtureScanBasic);
+  const second = run(fixtureScanBasic);
 
   assert.equal(first.status, 0);
   assert.equal(second.status, 0);

@@ -39,7 +39,7 @@ Goal: turn a local Git repository into deterministic file, size, and complexity 
 - [x] Implement the local Node.js HTTP server with static file serving and versioned JSON API endpoints.
 - [x] Add path-traversal, null-byte, and symlink-escape protections to static serving.
 - [x] Render a compact CLI summary using tabular numbers and the slate palette rules.
-- [ ] Create deterministic fixture repositories under `test/fixtures` for scan, ignore, binary, and LOC cases.
+- [x] Create deterministic fixture repositories under `test/fixtures` for scan, ignore, binary, and LOC cases.
 - [x] Add `node --test` coverage for argument parsing, scanner rules, profiler math, and server safety.
 - [x] Verify `npm test` and a clean `git status` before the milestone commit.
 - [x] Milestone: `feat: local repository scanner, profiler, and API server`.
