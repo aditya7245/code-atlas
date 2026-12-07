@@ -45,7 +45,7 @@ function exitCodeForRepositoryError(code) {
 }
 
 /**
- * Run the analysis pipeline once and print a deterministic JSON report.
+ * Run the analysis pipeline once and print a deterministic report.
  * This is the non-server command path.
  *
  * @param {object} options
@@ -69,7 +69,12 @@ async function runAnalysis(options, identity) {
     throw error;
   }
 
-  process.stdout.write(`${JSON.stringify(analysis.report, null, 2)}\n`);
+  const { formatMetricTable } = await import("../src/core/metrics/metrics.js");
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(analysis.report, null, 2)}\n`);
+  } else {
+    process.stdout.write(`${formatMetricTable(analysis.report)}\n`);
+  }
   return EXIT_CODES.SUCCESS;
 }
 

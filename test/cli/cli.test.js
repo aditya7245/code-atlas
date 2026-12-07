@@ -134,8 +134,8 @@ test("double dash treats the following token as the repository path", () => {
   assert.match(result.stderr, /INVALID_REPOSITORY: repository path does not exist/);
 });
 
-test("a repository argument runs analysis and emits a JSON metrics report", () => {
-  const result = run(root);
+test("a repository argument with --json emits a JSON metrics report", () => {
+  const result = run("--json", root);
 
   assert.equal(result.status, 0);
   assert.equal(result.stderr, "");
@@ -181,6 +181,48 @@ test("a repository argument runs analysis and emits a JSON metrics report", () =
       `metrics out of order: ${ids[index - 1]} before ${ids[index]}`,
     );
   }
+});
+
+test("the default run emits a compact metrics table", () => {
+  const result = run(root);
+
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+
+  assert.ok(
+    result.stdout.startsWith("CodeAtlas metrics (schema 1.0.0)"),
+    `unexpected table header: ${result.stdout.slice(0, 80)}`,
+  );
+  assert.ok(result.stdout.includes("## Scanner and discovery metrics"));
+  assert.ok(result.stdout.includes("## Line profiling metrics"));
+  assert.ok(result.stdout.includes("## Complexity proxy metrics"));
+  assert.ok(result.stdout.includes("## Cross-section derived metrics"));
+  assert.ok(result.stdout.includes("scanner.files.included"));
+  assert.ok(result.stdout.includes("profile.lines.total"));
+
+  // No absolute machine paths leak into terminal output.
+  assert.ok(!result.stdout.includes(root));
+  assert.ok(!result.stdout.includes("/Users"));
+  assert.ok(!result.stdout.includes("C:\\"));
+
+  // Default output is deterministic across runs.
+  const second = run(root);
+  assert.equal(second.status, 0);
+  assert.equal(result.stdout, second.stdout);
+});
+
+test("--json output is deterministic across runs", () => {
+  const first = run("--json", root);
+  const second = run("--json", root);
+
+  assert.equal(first.status, 0);
+  assert.equal(second.status, 0);
+  assert.equal(first.stdout, second.stdout);
+
+  const report = JSON.parse(first.stdout);
+  assert.equal(report.schemaVersion, "1.0.0");
+  assert.ok(Array.isArray(report.metrics));
+  assert.ok(report.metrics.length > 0);
 });
 
 function compareMetricIds(a, b) {

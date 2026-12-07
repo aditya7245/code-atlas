@@ -106,6 +106,7 @@ function createOptions(overrides) {
     host: DEFAULT_HOST,
     port: DEFAULT_PORT,
     open: DEFAULT_OPEN,
+    json: false,
     repository: null,
     ...overrides,
   });
@@ -169,6 +170,7 @@ export function parseArguments(argv) {
   let host = DEFAULT_HOST;
   let port = DEFAULT_PORT;
   let open = DEFAULT_OPEN;
+  let json = false;
   let repository = null;
   let repositoryAfterTerminator = false;
 
@@ -177,6 +179,11 @@ export function parseArguments(argv) {
 
     if (token === "--no-open") {
       open = false;
+      continue;
+    }
+
+    if (token === "--json") {
+      json = true;
       continue;
     }
 
@@ -236,7 +243,7 @@ export function parseArguments(argv) {
     return createOptions({ version: true });
   }
 
-  return createOptions({ host, port, open, repository });
+  return createOptions({ host, port, open, json, repository });
 }
 
 /**
@@ -266,6 +273,7 @@ export function formatHelp({ name, version }) {
     `      --host <addr>   Address to bind the local server to (default: ${DEFAULT_HOST})`,
     `      --port <port>   Port to bind the local server to, 0-65535 (default: ${DEFAULT_PORT})`,
     "      --no-open       Do not open the visualizer in a browser",
+    "      --json          Output JSON instead of a table",
     "      --              Treat the remaining arguments as the repository path",
     "",
     "Examples:",

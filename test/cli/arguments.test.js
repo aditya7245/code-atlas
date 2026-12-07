@@ -36,6 +36,7 @@ test("defaults are deterministic and bind to loopback", () => {
     host: DEFAULT_HOST,
     port: DEFAULT_PORT,
     open: DEFAULT_OPEN,
+    json: false,
     repository: ".",
   });
 });
@@ -96,6 +97,15 @@ test("no-open disables browser launch", () => {
   assert.equal(parseArguments(["--no-open"]).open, false);
   assert.equal(parseArguments(["--no-open", "--no-open"]).open, false);
   assert.equal(parseArguments(["--no-open", "."]).open, false);
+});
+
+test("json selects machine-readable output", () => {
+  assert.equal(parseArguments(["--json"]).json, true);
+  assert.equal(parseArguments(["--json", "."]).json, true);
+  assert.equal(parseArguments(["--no-open", "--json", "."]).json, true);
+  assert.equal(parseArguments(["--json", "--no-open"]).open, false);
+  assert.equal(parseArguments(["."]).json, false);
+  assert.equal(parseArguments(["--no-open", "."]).json, false);
 });
 
 test("the last repeated option wins", () => {

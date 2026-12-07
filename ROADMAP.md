@@ -38,11 +38,11 @@ Goal: turn a local Git repository into deterministic file, size, and complexity 
 - [x] Add deterministic metrics aggregation and stable sorting for CLI tables and JSON output.
 - [x] Implement the local Node.js HTTP server with static file serving and versioned JSON API endpoints.
 - [x] Add path-traversal, null-byte, and symlink-escape protections to static serving.
-- [ ] Render a compact CLI summary using tabular numbers and the slate palette rules.
+- [x] Render a compact CLI summary using tabular numbers and the slate palette rules.
 - [ ] Create deterministic fixture repositories under `test/fixtures` for scan, ignore, binary, and LOC cases.
-- [ ] Add `node --test` coverage for argument parsing, scanner rules, profiler math, and server safety.
-- [ ] Verify `npm test` and a clean `git status` before the milestone commit.
-- [ ] Milestone: `feat: local repository scanner, profiler, and API server`.
+- [x] Add `node --test` coverage for argument parsing, scanner rules, profiler math, and server safety.
+- [x] Verify `npm test` and a clean `git status` before the milestone commit.
+- [x] Milestone: `feat: local repository scanner, profiler, and API server`.
 
 Exit criteria: `code-atlas <repo>` produces real repository metrics and a working localhost API; all scanner and server tests pass deterministically.
 

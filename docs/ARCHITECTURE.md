@@ -351,7 +351,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `explanation` | string | How the value was computed. | Non-empty. |
 | `rank` | integer or undefined | Competition rank within the section (value descending, id tie-break). | Undefined for non-numeric values; ties share a rank. |
 
-`AnalysisResult` (section 4.2 stage 9) assembles `MetricsReport` under `analysis.metrics`. The CLI emits a versioned `MetricsReport` as JSON; metric sections and the flattened array use the stable comparators defined here so CLI tables and JSON output order identically.
+`AnalysisResult` (section 4.2 stage 9) assembles `MetricsReport` under `analysis.metrics`. The CLI renders a compact, deterministic text table by default and emits a versioned `MetricsReport` as JSON with `--json`; metric sections and the flattened array use the stable comparators defined here so CLI tables and JSON output order identically. CLI output contains no ANSI escapes and no absolute paths.
 
 `AnalysisResult`:
 

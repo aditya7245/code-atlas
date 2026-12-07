@@ -34,6 +34,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0017 | Line-based LOC and comment classification | Accepted |
 | ADR-0018 | Deterministic metrics aggregation with stable ordering | Accepted |
 | ADR-0019 | Local HTTP server with versioned JSON API and safety-guarded static serving | Accepted |
+| ADR-0020 | CLI emits a compact table by default and JSON with `--json` | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -399,3 +400,22 @@ Alternatives considered:
 Consequences: the snapshot is stale for as long as the server runs (acceptable for a local dev tool); a dedicated static document root (`src/web/public`) exists but is empty until the Phase 4 UI lands, so static requests currently return 404. The HTTP layer stays free of analysis concerns.
 
 Verification: server unit tests for health, analysis, byte-identical responses across instances, 404/405 handling, loopback binding, and 503 when no report; safety tests for null byte, path traversal, symlink escape, missing-asset 404 without path leakage, and MIME typing; CLI integration test that starts the server and confirms it binds rather than reporting unimplemented; `npm test` passes.
+
+## ADR-0020: CLI emits a compact table by default and JSON with `--json`
+
+Status: Accepted.
+
+Context: Phase 1 needs a human-readable terminal summary of repository metrics as well as a machine-readable output for scripting and extensions. Committing to only JSON makes day-to-day terminal use verbose; committing to only a table breaks scripting. The metrics table renderer (`formatMetricTable`) already exists in `src/core/metrics` with deterministic ordering, right-aligned numeric values, and no ANSI escapes.
+
+Decision: `bin/cli.js` renders a compact, fixed-width text table by default (`id`, `value`, `unit`, `source`, `rank`, `explanation` columns) and emits the full `MetricsReport` as JSON only when `--json` is passed. Table output contains no ANSI escapes, colors, or absolute paths, so it is safe to log, diff, and redirect. The `--json` path serializes the same `MetricsReport` the HTTP server serves, keeping CLI and API output consistent.
+
+Alternatives considered:
+
+- JSON only. Rejected because it is hostile to terminal use and fails the "compact CLI summary" roadmap item.
+- Table only. Rejected because scripting, extensions, and tests need stable machine-readable output.
+- Always table, with a separate export command for JSON. Rejected as scope creep for Phase 1; a flag is simpler and defers export design to Phase 6.
+- ANSI colors from the slate palette. Rejected because CLI output must remain deterministic and pipe-friendly; color theming belongs to the web UI (Phase 4, ADR-0009).
+
+Consequences: users must pass `--json` for machine consumption; the default command no longer produces parseable JSON. Help text documents `--json`. Existing JSON-based tests were updated to use `--json`.
+
+Verification: argument-parsing tests cover `--json`; CLI integration tests cover the default table run, the `--json` run, determinism across runs, and absence of absolute paths; `npm test` passes.
