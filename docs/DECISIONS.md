@@ -539,3 +539,48 @@ Alternatives considered:
 Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.2. Follows the same adapter interface as JavaScript/TypeScript for consistency.
 
 Verification: 60+ unit tests covering imports (absolute, relative, star), symbols (functions, classes, variables, methods), `__all__` export handling, decorators, masking (comments, strings, f-strings), edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
+## ADR-0024: Lexical parser with comment/string masking for C/C++
+
+Status: Accepted.
+
+Context: Phase 2 requires extracting imports and symbols from C/C++ files. A full AST parser (e.g., Clang, tree-sitter) would add runtime or native dependencies, violating the zero-dependency policy (ADR-0001). The parser must be deterministic, fast, and produce byte-identical output across runs. C/C++ syntax is notoriously complex with templates, macros, complex declarators, and preprocessor directives.
+
+Decision: implement a lexical parser using regex-based scanning with comment and string masking, following the same adapter interface as JavaScript/TypeScript (ADR-0022) and Python (ADR-0023). The C/C++ adapter:
+- Masks line comments (`//`), block comments (`/* ... */`), string literals (`"..."` and `'...'`), raw string literals (`R"(...)"`), and character literals (`'...'`) before scanning for patterns.
+- Extracts `#include` directives, distinguishing system headers (`<...>`) from local headers (`"..."`).
+- Extracts function definitions and declarations using heuristic patterns for common return types.
+- Extracts class/struct/union, namespace, enum, typedef, and C++11 using alias definitions.
+- Extracts macro definitions (`#define`) as constants, with macro guard detection (`#ifndef`/`#define`/`#endif`).
+- Reports diagnostics for read errors and macro guard issues; never crashes on malformed input.
+- Uses the global `adapterRegistry` for language dispatch.
+
+C/C++ adapter implementation details (`src/core/parser/cpp.js`):
+- Single-pass masking produces a masked text and a line map for accurate line numbers.
+- Include patterns distinguish system vs local headers via angle brackets vs quotes.
+- Function patterns match common C/C++ declarator forms but do not handle all edge cases (templates, complex pointers, cv-qualifiers on return types).
+- Class/struct/union/namespace/enum patterns match the keyword followed by an identifier.
+- Typedef and using alias patterns match common forms.
+- Macro definitions are extracted unless they appear to be part of a macro guard.
+- Macro guard detection tracks `#ifndef NAME`, `#define NAME`, `#endif` sequences and warns on missing components.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not handle complex template syntax, operator overloading, or advanced C++ features.
+- Does not resolve include paths to files (deferred to graph phase).
+- Macro expansion is not performed; macros are reported as symbols.
+- Preprocessor conditionals (`#if`, `#ifdef`, `#elif`, `#else`, `#endif`) are tracked but not fully evaluated.
+- Does not distinguish between C and C++ beyond file extension; treats both similarly.
+- Function-like macros are extracted as macros, not as functions.
+- Template declarations may not be fully captured.
+- Pointer-to-member, pointer-to-function, and complex declarators may not be parsed.
+
+Alternatives considered:
+- Clang/libclang via native bindings. Rejected: native dependency; platform-specific builds; version management; ~100 MB dependency.
+- tree-sitter with native bindings. Rejected: native dependency; platform-specific builds; version management.
+- Full parser in Node.js. Rejected: C++ grammar is extremely complex; large effort; high maintenance burden.
+- Shelling out to `gcc -M` or `clang -M`. Rejected: requires compiler installation; not deterministic across versions; only gives includes, not symbols.
+- No parser (defer to later). Rejected: C/C++ is a major language family; dependency analysis needs it.
+
+Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.3. Follows the same adapter interface as JavaScript/TypeScript and Python for consistency.
+
+Verification: 80+ unit tests covering includes (system, local), function definitions, class/struct/union, namespace, enum, typedef, using alias, macros, macro guards, comment/string masking, edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.

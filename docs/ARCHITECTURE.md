@@ -226,7 +226,7 @@ Invariants: `lines.total = lines.source + lines.blank + lines.comment`; `content
 | `id` | string | Stable identifier derived from file, kind, name, and line. |
 | `file` | string | Containing file path. |
 | `name` | string | Symbol name. |
-| `kind` | string | Function, class, method, variable, type, interface, or language-specific kind. |
+| `kind` | string | Function, class, method, variable, type, interface, enum, or language-specific kind. |
 | `startLine` | integer | One-based start line. |
 | `endLine` | integer | One-based end line. |
 | `exported` | boolean | Whether the symbol is exported. |
@@ -273,7 +273,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `authorTimestamp` | integer | Commit author time as epoch seconds. |
 | `committerTimestamp` | integer | Commit committer time as epoch seconds. |
 | `subject` | string | First line of the commit message. |
-| `files` | `ChangedFile[]` | Path, previous path, status, insertions, deletions. |
+| `files` | `ChangedFile[]` | Path, previous path, status, insertions, and deletions. |
 | `isBugFix` | boolean | Result of the documented keyword rule. |
 | `isMerge` | boolean | Whether the commit has multiple parents. |
 
@@ -592,6 +592,46 @@ Edge cases and failure modes:
 
 Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. Type resolution, macro expansion, and language edge cases are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
 
+#### 6.2.3 C/C++ Adapter
+
+Implemented in `src/core/parser/cpp.js`. Registered for extensions: `c`, `h`, `cpp`, `cc`, `cxx`, `hpp`, `hh`, `hxx`, `c++`, `h++`.
+
+Supported patterns:
+- `#include <system>` (system headers)
+- `#include "local"` (local headers)
+- Function definitions: `return_type name(params) { ... }`
+- Function declarations: `return_type name(params);`
+- Class/struct/union definitions
+- Namespace definitions (C++)
+- Enum definitions: `enum Name { ... }` and `enum class Name { ... }`
+- Typedef declarations: `typedef type name;`
+- C++11 using aliases: `using name = type;`
+- Macro definitions: `#define NAME value` (extracted as constants)
+- Macro guard detection: `#ifndef NAME` / `#define NAME` / `#endif`
+
+Masking: single-pass masking handles line comments (`//`), block comments (`/* ... */`), string literals (`"..."` and `'...'`), raw string literals (`R"(...)"`), and character literals (`'...'`). Escaped characters within strings and chars are handled.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not handle complex template syntax, operator overloading, or advanced C++ features.
+- Does not resolve include paths to files (deferred to graph phase).
+- Macro expansion is not performed; macros are reported as symbols.
+- Preprocessor conditionals (`#if`, `#ifdef`, `#elif`, `#else`, `#endif`) are tracked but not fully evaluated.
+- Does not distinguish between C and C++ beyond file extension; treats both similarly.
+- Function-like macros are extracted as macros, not as functions.
+- Template declarations may not be fully captured.
+- Pointer-to-member, pointer-to-function, and complex declarators may not be parsed.
+
+Edge cases and failure modes:
+
+- Empty file: no symbols, no imports, no error.
+- Malformed syntax: diagnostic with file, line, language, and reason; continue.
+- Macro guard warnings: missing `#define` or `#endif` reported as warnings.
+- Complex return types (pointers, const qualifiers): may not be parsed perfectly.
+- Very large file: enforce the scanner size cap before parsing.
+
+Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. C/C++ declarator syntax is notoriously complex; the heuristic captures common patterns but will miss edge cases. Type resolution, macro expansion, and template instantiation are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
+
 ### 6.3 Graph
 
 Purpose: resolve imports, detect cycles, and compute impact.
@@ -701,224 +741,8 @@ Static serving safety:
 - Missing files and non-file targets return `API_NOT_FOUND` (404).
 - Error messages never contain the absolute document root or repository paths.
 
-Error shape: `{ error: { code, message, apiVersion } }` with stable codes. No absolute paths or repository contents leak in responses.
+Error shape: `{ "error": { "code", "message", "apiVersion" } }` with stable codes. No absolute paths or repository contents leak in responses.
 
 Complexity: each request is `O(1)` for API routes (served from the in-memory snapshot) and `O(R)` for static path normalization plus a single `lstat` for static assets, where `R` is request-path length.
 
 Failure modes and degradation:
-
-- Port already in use: the listen error is reported on stderr with an actionable message and the process exits `RUNTIME` (exit 2).
-- Repository analysis failure at startup: reported as a repository error with a stable code; the server does not start.
-- WebSocket is not implemented in this milestone; the API is HTTP-only and degrades cleanly (no live updates).
-
-Trade-offs: running the analysis once at startup keeps the HTTP layer free of analysis concerns and guarantees byte-identical responses, but the snapshot is stale for as long as the server runs. A live re-scan per request or a WebSocket time-travel channel is deferred to later phases.
-
-## 7. Invariants and determinism contract
-
-| ID | Invariant |
-| --- | --- |
-| I1 | `src/core` never imports from `src/cli`, `src/web`, or `src/extensions`. |
-| I2 | Pure core functions produce byte-identical output for identical input and configuration. |
-| I3 | All emitted paths are repository-relative POSIX paths; absolute paths never appear in API, export, or SARIF output. |
-| I4 | Every list has a total, documented comparator; ties are broken deterministically, never by insertion order alone. |
-| I5 | Core analysis never reads the wall clock. Time windows are explicit configuration. |
-| I6 | Core analysis never accesses the network. |
-| I7 | No unseeded randomness. Layout and fixture generation use recorded seeds. |
-| I8 | Parse and scan failures are diagnostics, not process crashes. |
-| I9 | Scan counters reconcile: `discovered = included + ignored + binary + oversized + errors`. |
-| I10 | Every graph edge endpoint exists as a node; resolved edges point to repository files. |
-| I11 | SCCs partition graph nodes; cycles are canonicalized and sorted. |
-| I12 | Every metric has a label, unit, source, and explanation path. |
-| I13 | Every score has a formula version; reports never mix formula versions. |
-| I14 | The server binds to `127.0.0.1` by default and rejects path traversal, null bytes, and symlink escapes. |
-| I15 | Secrets and `.env` files are never parsed for content or embedded in reports. |
-| I16 | Static exports are self-contained, offline-capable, and free of absolute paths and secrets. |
-| I17 | Tests never depend on the developer's real repositories, network, current time, locale, timezone, or unseeded randomness. |
-| I18 | Extensions consume versioned output and never mutate core state or the target repository. |
-| I19 | Run metadata is excluded from deterministic fingerprints and export comparisons. |
-| I20 | The working tree and Git index are never modified by analysis, mining, or diff inspection. |
-| I21 | Symbolic links are never followed during discovery; every symlink is skipped with a reason and diagnostic. |
-| I22 | Secret-like files are never opened for content; they are excluded by name policy and counted. |
-| I23 | Git metadata is read-only and never included as an analysis input. |
-| I24 | Ignore evaluation is case-sensitive, last-match-wins, and reports unsupported patterns as diagnostics. |
-| I25 | Every metric carries `id`, `label`, `value`, `unit`, `source`, and `explanation`; `null` means unavailable and is never coerced to `0`. |
-| I26 | Metrics sections follow the canonical order and the flattened metrics array is sorted by `compareMetrics`, a total order independent of input order. |
-| I27 | Ranks use competition ranking within a section; non-numeric values are unranked. |
-| I28 | Derived values are rounded to fixed precision before serialization, and every formula version is recorded in `formulaVersions`. |
-
-## 8. Failure modes and degradation
-
-| Condition | Detection | Behavior | User-visible result | Stable code / exit |
-| --- | --- | --- | --- | --- |
-| Repository path does not exist or is not a directory | Filesystem check | Stop before analysis. | Actionable error. | `INVALID_REPOSITORY` / exit 1 |
-| Directory is not a Git repository | `.git` validation | Stop before analysis. | Explain that Git metadata is required. | `NOT_A_GIT_REPOSITORY` / exit 2 |
-| Repository limits or policy are invalid | Configuration validation | Stop before analysis. | Explain the invalid option. | `INVALID_CONFIGURATION` / exit 1 |
-| `.git` is a symbolic link | `lstat` check | Continue searching ancestors. | Treated as no Git metadata at that level. | `NOT_A_GIT_REPOSITORY` if none found |
-| Worktree `gitdir` is missing or invalid | Metadata read | Keep static analysis; set `head` to `null`. | Diagnostic with `.git` as the source. | `GIT_METADATA_INVALID` |
-| HEAD ref is unborn or unresolved | Loose ref then packed-refs | Keep static analysis; set `head` to `null`. | Diagnostic on `.git/HEAD`. | `GIT_REF_UNRESOLVED` |
-| HEAD ref is malformed or escapes the Git directory | Ref-name validation | Keep static analysis; set `head` to `null`. | Diagnostic on `.git/HEAD`. | `GIT_METADATA_INVALID` |
-| Git executable is unavailable | Spawn failure | Stop history mining; keep static analysis if possible. | Explain the missing dependency. | `GIT_UNAVAILABLE` / exit 2 |
-| Permission denied during scan | Filesystem error | Record a diagnostic, increment `errors`, and continue where possible. | Entry listed in `skipped` with an error reason. | `SCAN_STAT_FAILED` / `SCAN_READ_FAILED` |
-| Permission denied on a directory | Directory read error | Record a diagnostic and continue with siblings. | Directory error counter. | `SCAN_DIRECTORY_READ_FAILED` |
-| Ignore file cannot be read | Filesystem error | Continue without that file's rules. | Diagnostic naming the ignore source. | `SCAN_IGNORE_READ_FAILED` |
-| Invalid ignore pattern | Pattern compiler | Treat literally or skip; continue. | Diagnostic with source and line. | `INVALID_IGNORE_PATTERN` |
-| Binary file | NUL-byte heuristic and size check | Skip content analysis; keep metadata. | Explicit binary counter. | Counter |
-| Oversized file | Configured byte limit | Skip content analysis; keep metadata. | Explicit oversized counter. | Counter |
-| Malformed source file | Parser diagnostic | Continue with other files. | File-level diagnostic. | `PARSE_ERROR` |
-| Unresolved import | Resolver | Keep edge with `resolved: false`. | Unresolved count and list. | `UNRESOLVED_IMPORT` |
-| Circular dependency | SCC detection | Report cycle; do not fail. | Cycle list and blast radius. | Graph data |
-| Empty repository | Scan result | Produce an empty snapshot. | Explicit empty state. | Success |
-| Symlink escape | Real-path check | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_ESCAPE` |
-| Broken or looping symlink | Real-path failure | Do not follow; record a diagnostic. | Skipped-symlink counter. | `SYMBOLIC_LINK_BROKEN` / `SYMBOLIC_LINK_LOOP` |
-| Secret-like file | Name policy | Skip before any content read. | `skippedSecrets` counter. | Counter |
-| Unsupported file type or name | `lstat` / name check | Skip with an explicit reason. | `unsupported` counter. | `UNSUPPORTED_FILE_TYPE` |
-| Invalid metric entry | Metric validation | Drop the metric and record a diagnostic; analysis continues. | Report omits the invalid metric. | `METRICS_INVALID_METRIC` |
-| Division by zero in a derived metric | `safeDivide` check | Emit a `null` value plus a `METRICS_DIVISION_BY_ZERO` diagnostic. | Null value, never a fabricated zero. | `METRICS_DIVISION_BY_ZERO` |
-| Missing analysis section | Input check | Emit an unavailable metric with a `null` value plus a `METRICS_MISSING_SECTION` diagnostic. | Null value with an explanation. | `METRICS_MISSING_SECTION` |
-| Path traversal request | Static handler validation | Reject the request. | 400/404 without file contents. | `PATH_TRAVERSAL` |
-| Null byte in request path | Static handler validation | Reject the request. | 400 without file contents. | `INVALID_PATH` |
-| Port already in use | Server listen error | Stop with an actionable message. | Explain how to choose another port. | `PORT_IN_USE` / exit 2 |
-| WebSocket unavailable | Connection failure | Fall back to polling or a static snapshot. | UI remains usable. | Degraded mode |
-| Export contains a secret-like file | Export allowlist | Skip the file and report it. | Export notes the omission. | Diagnostic |
-| Benchmark budget exceeded | Benchmark harness | Report the failure with context. | Non-zero check exit. | Budget failure |
-
-Every row must have at least one deterministic test. A failure mode without a test is a design gap, not an edge case.
-
-## 9. Performance model
-
-### 9.1 Complexity summary
-
-| Operation | Target complexity | Notes |
-| --- | --- | --- |
-| Repository walk | `O(F + D + F * R)` | Sorted entries; `R` active ignore rules. |
-| Ignore match | `O(R)` per entry | Linear rule scan; last match wins. |
-| File profiling | `O(B)` | Bounded by size cap. |
-| Parsing | `O(B)` per file | Linear masking and scanning. |
-| Import resolution | `O(E * C)` | `E` edges, `C` candidates per specifier. |
-| SCC and cycles | `O(V + E)` | Iterative Tarjan. |
-| Blast radius | `O(V + E)` per query | Reverse BFS. |
-| History mining | `O(C * A)` | Plus pair sorting. |
-| Metric sorting | `O(M log M)` | Explicit comparators. |
-| Search | `O(Q * log N)` after index build | Fuzzy ranking over `N` entries. |
-
-### 9.2 Budgets
-
-| Budget | Target | Measurement |
-| --- | --- | --- |
-| Initial scan of 10,000 files | Under 10 seconds on a modern laptop | Committed benchmark, median of repeated runs. |
-| Graph interaction | Sustained 60 fps for visible nodes | Manual and scripted interaction check. |
-| Search | Under 100 ms for 10,000 files after index build | Benchmark query set. |
-| Memory | Avoid full file contents when metadata and imports suffice | Allocation and retained-memory check. |
-
-### 9.3 Benchmark protocol
-
-A performance claim is valid only when the benchmark record includes:
-
-- CodeAtlas commit and schema version;
-- Node.js version and operating system;
-- CPU model and available memory;
-- exact command and fixture seed;
-- run count and aggregation method (median and p95);
-- the budget being compared against.
-
-Timings are operational metadata, not part of the deterministic analysis payload. Never compare timings across machines or Node.js versions without stating the difference.
-
-## 10. Security and privacy boundaries
-
-- Local-only by default: bind to `127.0.0.1`; never expose the repository or API to the network by default.
-- Read-only repository access: analysis, mining, and diff inspection must not modify the working tree or index.
-- No telemetry, analytics, crash reporting, or remote calls.
-- No secret parsing: `.env` and secret-like files are skipped by policy and never embedded in exports.
-- Static serving rejects path traversal, null bytes, and symlink escapes.
-- API errors never leak absolute paths or repository contents beyond the local user's request.
-- Exports and SARIF are sanitized: relative paths only, no secrets, no absolute machine paths.
-- Case studies use public repositories at pinned revisions and commit only derived metrics, never the source tree.
-- The server is a local development tool, not a multi-tenant service. No authentication theater or cloud assumptions.
-
-## 11. Extension seams (Target)
-
-Extensions are separate modules under `src/extensions/` (E1-E3) and `test/benchmarks/` (E4), with case studies under `docs/case-studies/` (E5). They consume versioned output and never fork core algorithms.
-
-| Extension | Input seam | Output seam | Core dependency | Cost |
-| --- | --- | --- | --- | --- |
-| E1 PR / diff impact | Git diff, `DependencyGraph`, `HistoryModel` | `DiffImpactSummary` JSON + text | Graph, history | Local Git |
-| E2 boundary rules | Rule JSON, `DependencyGraph` | `ViolationReport` JSON + text | Graph | Local |
-| E3 SARIF 2.1.0 | `Diagnostic[]` | SARIF 2.1.0 JSON | Diagnostics | Local |
-| E4 benchmarks | Seeded fixture generator, `AnalysisResult` | Benchmark record + budget check | Scanner, parser, graph | Local compute |
-| E5 case studies | Pinned public repository, `AnalysisResult` | Case-study report | All core | Public repos |
-
-Extension contract:
-
-- Add a new module only when the seam exists; do not add a special case inside a core algorithm.
-- Version the extension's output shape and test it for byte-identical serialization.
-- Add a failure-mode row and a test for each new failure path.
-- If the extension needs a paid service or a network call at runtime, redesign it or defer it with an ADR.
-- Update this section and `ROADMAP.md` when an extension lands.
-
-## 12. Testing strategy
-
-| Test layer | What it proves | Examples |
-| --- | --- | --- |
-| Unit | Pure functions and formulas are correct at boundaries. | LOC classification, SCC ordering, hotspot formula, bus-factor math. |
-| Fixture integration | Modules compose correctly on committed repositories. | Multi-language scan, circular dependencies, fixed Git history. |
-| Determinism | Repeated runs and shuffled inputs produce canonical output. | Run analysis twice and compare JSON; shuffle directory entries. |
-| Negative and adversarial | Malformed, empty, huge, binary, and unsafe inputs degrade correctly. | Truncated source, null byte path, symlink escape, empty repo. |
-| Scanner policy | Ignore, binary, size, secret, and symlink rules are explicit. | Ignore glob matrix, worktree and packed-refs metadata, unreadable entries, secret skip, symlink loop. |
-| Server safety | Static serving and API errors do not leak or escape. | Traversal, null byte, symlink, absolute path in error. |
-| Performance | Budgets are met and regressions are visible. | Scan, graph, search, memory benchmarks. |
-| Case-study reproducibility | Another person can reproduce reported numbers. | Pinned manifest and command checklist. |
-
-Rules:
-
-- Tests use `node --test`; no Jest, Vitest, or external test runner.
-- Fixtures are committed or deterministically generated with a recorded seed.
-- Tests never depend on the developer's real repositories, network, current time, locale, or timezone.
-- Every bug fix adds a regression test that fails before the fix.
-- Every failure-mode row in section 8 has at least one test.
-
-### 12.1 Committed fixture repositories
-
-The following deterministic fixture repositories are committed under `test/fixtures/` for integration testing and manual verification. Each is a real Git repository with fixed authors (`CodeAtlas Fixture <fixture@codeatlas.local>`), fixed commit timestamps (`2024-01-15T12:00:00+00:00`), and fixed commit messages. They are generated by `test/fixtures/generate.js` and are byte-identical when regenerated with the same Node.js version.
-
-| Fixture | Purpose | Key characteristics |
-| --- | --- | --- |
-| `scan-basic` | Basic multi-language scanner testing | JavaScript, TypeScript, Python, Go, Java, C, Rust, Makefile, Markdown, JSON, TOML; `.gitignore` with standard patterns |
-| `ignore-patterns` | Complex `.gitignore` matcher testing | Root and nested `.gitignore`, negation (`!`), directory-only patterns, anchored patterns, `**` globs, vendor and build directory exclusion |
-| `binary-files` | Binary detection and oversized file testing | NUL byte at start/middle/end, UTF-16 LE/BE BOM, PNG/JPEG/ELF magic bytes, large text file (10 KiB) for oversized limit testing |
-| `loc-cases` | Line counting edge cases | Empty files, blank lines, line comments, block comments (including nested), unterminated block comments, strings containing comment markers, UTF-8 BOM, CRLF/CR line endings, mixed languages (JS, Python, C) |
-| `symlink-cases` | Symlink policy testing | File symlink, directory symlink, broken symlink, escape symlink (outside repo), self-referential loop symlink |
-| `secret-files` | Secret-like file name policy testing | `.env`, `.env.*`, `*.pem`, `id_rsa`, `.aws/credentials`, `.npmrc`, `docker-compose.yml`, `.env.example` (skipped by default policy) |
-| `git-metadata` | Git metadata and history testing | Multiple commits, tags (`v1.0.0`, `v2.0.0`, `v3.0.0`), feature branch, worktree-ready structure |
-
-Rules:
-
-- Fixture repositories are read-only inputs; tests must not modify them.
-- Tests that need a mutable repository must copy the fixture to a temporary directory.
-- The generator script `test/fixtures/generate.js` is the source of truth; committed fixtures must match its output.
-- Fixtures are small enough to review in full and stable across platforms.
-
-## 13. Documentation and decision records
-
-- `AGENTS.md` is the binding constitution for engineering and visual rules.
-- `ROADMAP.md` is the sequenced execution plan and the home of the zero-cost extension program.
-- `docs/ARCHITECTURE.md` is this conceptual document. Update it in the same commit as any behavior or contract change.
-- `docs/DECISIONS.md` records architecture decisions with context, alternatives, and consequences.
-- `src/**/README.md` records module-local responsibilities and constraints.
-- `docs/case-studies/` (E5) records reproducible public-repository studies.
-
-When a decision changes, add an ADR rather than rewriting history. When behavior changes, update the affected data model, algorithm, invariant, and failure-mode row here.
-
-## 14. Glossary
-
-| Term | Meaning |
-| --- | --- |
-| Analysis result | The versioned deterministic payload produced by the core engine. |
-| Blast radius | Files that depend on a target, directly or transitively. |
-| Bus factor | Number of contributors needed to cover a configured share of changes. |
-| Churn | Insertions plus deletions for a path over a time window. |
-| Coupling | Two files that change together more often than chance would suggest. |
-| Diagnostic | A structured, non-fatal problem report with location and reason. |
-| Hotspot | A path with high churn and/or bug-fix concentration. |
-| SCC | Strongly connected component of the dependency graph. |
-| Snapshot | A deterministic view of the repository at a point in time. |
-| Time travel | Replaying analysis at a historical commit or release tag. |
