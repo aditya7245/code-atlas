@@ -55,7 +55,7 @@ Goal: extract imports and symbols from JavaScript/TypeScript, Python, C/C++, Jav
 - [x] Implement Python parsing, including absolute/relative imports and `__init__.py` package resolution.
 - [x] Implement C/C++ parsing, including `#include`, local/system include separation, and basic macro guards.
 - [x] Implement Java parsing, including package declarations, import statements, class/interface/enum/record/annotation declarations, method and field extraction.
-- [ ] Implement Go parsing, including package clauses, import blocks, aliases, and internal package rules.
+- [x] Implement Go parsing, including package clauses, import blocks, aliases, and internal package rules.
 - [ ] Resolve module specifiers to repository nodes with deterministic fallback and unresolved-edge reporting.
 - [ ] Build the graph model: file/symbol nodes, directed dependency edges, external nodes, and metadata.
 - [ ] Implement circular dependency detection with strongly connected components and deterministic cycle ordering.

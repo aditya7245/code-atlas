@@ -673,6 +673,43 @@ Edge cases and failure modes:
 
 Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. Java's generics and annotation syntax add complexity; the heuristic captures common patterns but will miss edge cases. Type resolution and annotation processing are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
 
+#### 6.2.5 Go Adapter
+
+Implemented in `src/core/parser/go.js`. Registered for extension: `go`.
+
+Supported patterns:
+- Package declarations: `package name`
+- Import statements: `import "path"` and `import ( "path1" "path2" )`
+- Import aliases: `import alias "path"` and blank identifier `import _ "path"`
+- Relative imports: `import "./local"` and `import "../parent"`
+- Function declarations: `func name(...) ...`
+- Method declarations: `func (receiver) name(...) ...` with value and pointer receivers
+- Type declarations: `struct`, `interface`, type alias (`type Name = Type`), named type (`type Name Type`), function types
+- Variable declarations: `var name = ...`, `var ( ... )` at package level
+- Constant declarations: `const name = ...`, `const ( ... )`, `iota` support
+- Export detection: identifiers starting with uppercase letter are exported
+
+Masking: single-pass masking handles line comments (`//`), block comments (`/* ... */`) including nested block comments, string literals (`"..."` with escapes), raw string literals (`` `...` ``, can span multiple lines), and rune literals (`'...'` with escapes). Escaped characters within strings and runes are handled correctly.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve import paths to files (deferred to graph phase).
+- Does not extract local variables inside function bodies.
+- Does not handle generics (Go 1.18+) in full detail for type parameters.
+- Does not extract `init()` functions as distinct from other functions.
+- Embedded struct fields are not extracted as separate symbols.
+
+Edge cases and failure modes:
+
+- Empty file: no symbols, no imports, no error.
+- Malformed syntax: diagnostic with file, line, language, and reason; continue.
+- Raw string literals spanning multiple lines: handled by masking state tracking.
+- Blank identifier imports: extracted with alias `_` in resolution metadata.
+- Very large file: enforce the scanner size cap before parsing.
+- Multi-line import blocks: parsed until closing `)`.
+
+Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. Go's type syntax and generic support add complexity; the heuristic captures common patterns but will miss edge cases. Type resolution and generic type parameter parsing are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
+
 ### 6.3 Graph
 
 Purpose: resolve imports, detect cycles, and compute impact.

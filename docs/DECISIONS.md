@@ -630,3 +630,45 @@ Alternatives considered:
 Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.4. Follows the same adapter interface as JavaScript/TypeScript, Python, and C/C++ for consistency.
 
 Verification: 83 unit tests covering imports (regular, static, on-demand), symbols (classes, interfaces, enums, records, annotations, methods, fields), nested classes, annotations, export detection, masking (comments, strings, text blocks), edge cases, line number accuracy, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
+
+## ADR-0026: Lexical parser with comment/string masking for Go
+
+Status: Accepted.
+
+Context: Phase 2 requires extracting imports and symbols from Go files. A full AST parser (e.g., Go's `go/parser` via subprocess, or a Node.js Go parser) would add runtime dependencies or complexity, violating the zero-dependency policy (ADR-0001). The parser must be deterministic, fast, and produce byte-identical output across runs. Go syntax includes package declarations, imports with aliases and blank identifiers, structs, interfaces, type aliases, methods with receivers, and raw string literals.
+
+Decision: implement a lexical parser using regex-based scanning with comment and string masking, following the same adapter interface as JavaScript/TypeScript (ADR-0022), Python (ADR-0023), C/C++ (ADR-0024), and Java (ADR-0025). The Go adapter:
+- Masks line comments (`//`), block comments (`/* ... */`) including nested block comments, string literals (`"..."`), raw string literals (`` `...` ``), and rune literals (`'...'`) before scanning for patterns.
+- Extracts package declarations and import statements (regular, aliased, blank identifier, multi-line blocks, relative).
+- Extracts function declarations, method declarations (value and pointer receivers), struct, interface, type alias, and named type declarations.
+- Extracts variable and constant declarations at package level (including `iota` support).
+- Detects exported symbols via Go's capitalization convention (uppercase first letter).
+- Handles multi-line raw string literals by tracking state across lines.
+- Reports diagnostics for read errors; never crashes on malformed input.
+- Uses the global `adapterRegistry` for language dispatch.
+
+Go adapter implementation details (`src/core/parser/go.js`):
+- Single-pass masking produces a masked text and a line map for accurate line numbers.
+- State tracking for multi-line raw string literals (backtick-delimited).
+- Import block parsing continues until closing `)`.
+- Method detection via receiver syntax `func (receiver) Name()`.
+- Export detection by checking if the first character is uppercase (A-Z).
+- Deterministic ordering via code-unit sorting of symbols, imports, and diagnostics.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve import paths to files (deferred to graph phase).
+- Does not extract local variables inside function bodies.
+- Does not handle generics (Go 1.18+) in full detail for type parameters.
+- Does not extract `init()` functions as distinct from other functions.
+- Embedded struct fields are not extracted as separate symbols.
+
+Alternatives considered:
+- Go `go/parser` via subprocess. Rejected: requires Go installation; subprocess overhead; version coupling.
+- Node.js Go parser library. Rejected: runtime dependency; native bindings possible.
+- Full parser in Node.js. Rejected: large effort; Go grammar complexity with generics, type parameters.
+- No parser (defer to later). Rejected: Go is a major language; dependency analysis needs it.
+
+Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.5. Follows the same adapter interface as other languages for consistency.
+
+Verification: 100+ unit tests covering imports (single, block, aliases, blank identifier, relative), symbols (functions, methods, structs, interfaces, type aliases, named types, variables, constants, iota), masking (comments, strings, raw strings, runes), export detection, edge cases, line number accuracy, and determinism; integration tests via `parseRepository`; all tests pass deterministically.

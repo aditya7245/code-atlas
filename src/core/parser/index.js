@@ -14,8 +14,9 @@ import { JavaScriptAdapter, TypeScriptAdapter } from "./javascript.js";
 import { PythonAdapter } from "./python.js";
 import { CppAdapter } from "./cpp.js";
 import { JavaAdapter } from "./java.js";
+import { GoAdapter } from "./go.js";
 
-export { adapterRegistry, BaseAdapter, DIAGNOSTIC_SEVERITY, SYMBOL_KINDS, IMPORT_KINDS, createDiagnostic, JavaScriptAdapter, TypeScriptAdapter, PythonAdapter, CppAdapter, JavaAdapter };
+export { adapterRegistry, BaseAdapter, DIAGNOSTIC_SEVERITY, SYMBOL_KINDS, IMPORT_KINDS, createDiagnostic, JavaScriptAdapter, TypeScriptAdapter, PythonAdapter, CppAdapter, JavaAdapter, GoAdapter };
 
 /**
  * Parse all files in a repository using registered adapters.
