@@ -10,11 +10,13 @@ import { BaseAdapter } from "../../../src/core/parser/adapter.js";
 import { SYMBOL_KINDS, IMPORT_KINDS } from "../../../src/core/parser/adapter.js";
 
 // Mock filesystem adapter
-function createMockFs(files) {
+function createMockFs(files, root = "/") {
   return {
     async readFile(path) {
-      if (files[path] !== undefined) {
-        return files[path];
+      // Handle both relative and absolute paths
+      const normalizedPath = path.startsWith(root) ? path.slice(root.length + (root.endsWith("/") ? 0 : 1)) : path;
+      if (files[normalizedPath] !== undefined) {
+        return files[normalizedPath];
       }
       throw new Error(`ENOENT: ${path}`);
     },
@@ -79,7 +81,7 @@ describe("parseRepository", () => {
       { path: "src/styles.css", language: "css", contentHash: "hash4", isBinary: false, isOversized: false },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
 
     // Should have symbols from all three JS/TS files
     const symbolNames = result.symbols.map(s => s.name).sort();
@@ -98,7 +100,7 @@ describe("parseRepository", () => {
       { path: "src/binary.js", language: "javascript", contentHash: null, isBinary: true, isOversized: false },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
     assert.deepEqual(result.symbols, []);
     assert.deepEqual(result.imports, []);
   });
@@ -108,7 +110,7 @@ describe("parseRepository", () => {
       { path: "src/large.js", language: "javascript", contentHash: "hash", isBinary: false, isOversized: true },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
     assert.deepEqual(result.symbols, []);
     assert.deepEqual(result.imports, []);
   });
@@ -118,7 +120,7 @@ describe("parseRepository", () => {
       { path: "src/failed.js", language: "javascript", contentHash: null, isBinary: false, isOversized: false },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
     assert.deepEqual(result.symbols, []);
     assert.deepEqual(result.imports, []);
   });
@@ -128,7 +130,7 @@ describe("parseRepository", () => {
       { path: "src/unknown.xyz", language: "unknown", contentHash: "hash", isBinary: false, isOversized: false },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
     assert.deepEqual(result.symbols, []);
     assert.deepEqual(result.imports, []);
   });
@@ -138,7 +140,7 @@ describe("parseRepository", () => {
       { path: "src/missing.js", language: "javascript", contentHash: "hash", isBinary: false, isOversized: false },
     ];
 
-    const result = await parseRepository({ files, fs: mockFs });
+    const result = await parseRepository({ files, fs: mockFs, root: "/" });
     assert.equal(result.diagnostics.length, 1);
     assert.equal(result.diagnostics[0].code, "PARSE_JAVASCRIPT_READ_FAILED");
     assert.equal(result.diagnostics[0].severity, "error");
@@ -153,9 +155,9 @@ describe("parseRepository", () => {
 
     const fsWithIndex = createMockFs({
       "src/index.js": "export function foo() {}",
-    });
+    }, "/");
 
-    const result = await parseRepository({ files, fs: fsWithIndex });
+    const result = await parseRepository({ files, fs: fsWithIndex, root: "/" });
     assert.equal(result.diagnostics.length, 1);
     assert.equal(result.symbols.length, 1);
     assert.equal(result.symbols[0].name, "foo");
@@ -170,9 +172,9 @@ describe("parseRepository", () => {
     const fs = createMockFs({
       "src/a.js": "function a2() {}\nfunction a1() {}",
       "src/b.js": "function b1() {}",
-    });
+    }, "/");
 
-    const result = await parseRepository({ files, fs });
+    const result = await parseRepository({ files, fs, root: "/" });
     const symbolPaths = result.symbols.map(s => s.file);
     // a.js comes before b.js lexicographically
     assert.equal(symbolPaths[0], "src/a.js");
@@ -194,9 +196,9 @@ describe("parseRepository", () => {
     const fs = createMockFs({
       "src/a.js": "import { x } from './x';\nimport { y } from './y';",
       "src/b.js": "import { z } from './z';",
-    });
+    }, "/");
 
-    const result = await parseRepository({ files, fs });
+    const result = await parseRepository({ files, fs, root: "/" });
     assert.equal(result.imports[0].from, "src/a.js");
     assert.equal(result.imports[1].from, "src/a.js");
     assert.equal(result.imports[2].from, "src/b.js");
@@ -211,9 +213,9 @@ describe("parseRepository", () => {
     const fs = createMockFs({
       "src/a.js": "import { x } from './x';",  // valid import
       "src/b.js": "import { y } from './y';",  // valid import
-    });
+    }, "/");
 
-    const result = await parseRepository({ files, fs });
+    const result = await parseRepository({ files, fs, root: "/" });
     // Diagnostics should be empty for valid files, but test the sorting with multiple diagnostics from same file
     // This test verifies deterministic sorting when diagnostics exist
     assert.ok(Array.isArray(result.diagnostics));
@@ -228,27 +230,27 @@ describe("parseRepository", () => {
     const fs = createMockFs({
       "src/a.js": "export function a() {}",
       "src/b.js": "export function b() {}",
-    });
+    }, "/");
 
-    const r1 = await parseRepository({ files, fs });
-    const r2 = await parseRepository({ files, fs });
+    const r1 = await parseRepository({ files, fs, root: "/" });
+    const r2 = await parseRepository({ files, fs, root: "/" });
 
     assert.deepEqual(r1, r2);
   });
 
   it("validates input arguments", async () => {
     await assert.rejects(
-      parseRepository({ files: "not an array", fs: mockFs }),
+      parseRepository({ files: "not an array", fs: mockFs, root: "/" }),
       /files array/
     );
 
     await assert.rejects(
-      parseRepository({ files: [], fs: null }),
+      parseRepository({ files: [], fs: null, root: "/" }),
       /filesystem adapter/
     );
 
     await assert.rejects(
-      parseRepository({ files: [], fs: {} }),
+      parseRepository({ files: [], fs: {}, root: "/" }),
       /readFile/
     );
   });

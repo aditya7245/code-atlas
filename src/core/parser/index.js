@@ -24,14 +24,18 @@ export { adapterRegistry, BaseAdapter, DIAGNOSTIC_SEVERITY, SYMBOL_KINDS, IMPORT
  * @param {object} options
  * @param {object[]} options.files - FileRecord[] from discovery/profiling
  * @param {object} options.fs - Filesystem adapter with readFile(path) -> Promise<string>
+ * @param {string} options.root - Absolute repository root for filesystem access
  * @returns {Promise<{ symbols: object[], imports: object[], diagnostics: object[] }>}
  */
-export async function parseRepository({ files, fs }) {
+export async function parseRepository({ files, fs, root }) {
   if (!Array.isArray(files)) {
     throw new TypeError("parseRepository requires a files array");
   }
   if (!fs || typeof fs.readFile !== "function") {
     throw new TypeError("parseRepository requires a filesystem adapter with readFile");
+  }
+  if (typeof root !== "string" || root.length === 0) {
+    throw new TypeError("parseRepository requires a non-empty root path");
   }
 
   const allSymbols = [];
@@ -56,7 +60,8 @@ export async function parseRepository({ files, fs }) {
     }
 
     try {
-      const content = await fs.readFile(file.path);
+      const absolutePath = root + (root.endsWith("/") ? "" : "/") + file.path;
+      const content = await fs.readFile(absolutePath);
       const result = adapter.extract(content, file.path);
 
       allSymbols.push(...result.symbols);

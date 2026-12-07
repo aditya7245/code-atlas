@@ -297,7 +297,7 @@ test("invalid metrics are dropped and reported as diagnostics", () => {
 
   // All built-in metrics are valid; nothing is dropped.
   assert.deepEqual(
-    report.diagnostics.filter((entry) => entry.code === METRICS_DIAGNOSTIC_CODES.INVALID_METRIC),
+    report.diagnostics.filter((entry) => entry.code === METRIC_DIAGNOSTIC_CODES.INVALID_METRIC),
     [],
   );
 });

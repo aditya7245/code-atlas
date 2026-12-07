@@ -56,14 +56,14 @@ Goal: extract imports and symbols from JavaScript/TypeScript, Python, C/C++, Jav
 - [x] Implement C/C++ parsing, including `#include`, local/system include separation, and basic macro guards.
 - [x] Implement Java parsing, including package declarations, import statements, class/interface/enum/record/annotation declarations, method and field extraction.
 - [x] Implement Go parsing, including package clauses, import blocks, aliases, and internal package rules.
-- [ ] Resolve module specifiers to repository nodes with deterministic fallback and unresolved-edge reporting.
-- [ ] Build the graph model: file/symbol nodes, directed dependency edges, external nodes, and metadata.
-- [ ] Implement circular dependency detection with strongly connected components and deterministic cycle ordering.
-- [ ] Implement blast-radius analysis via reverse reachability and direct/indirect impact counts.
-- [ ] Add graph metrics: fan-in, fan-out, degree, and module-level rollups.
-- [ ] Create per-language fixtures, including valid files, malformed files, and circular dependency cases.
-- [ ] Add deterministic tests for every adapter, resolver, cycle detector, and blast-radius query.
-- [ ] Ensure parser failures are reported per file without aborting the whole analysis.
+- [x] Resolve module specifiers to repository nodes with deterministic fallback and unresolved-edge reporting.
+- [x] Build the graph model: file/symbol nodes, directed dependency edges, external nodes, and metadata.
+- [x] Implement circular dependency detection with strongly connected components and deterministic cycle ordering.
+- [x] Implement blast-radius analysis via reverse reachability and direct/indirect impact counts.
+- [x] Add graph metrics: fan-in, fan-out, degree, and module-level rollups.
+- [x] Create per-language fixtures, including valid files, malformed files, and circular dependency cases.
+- [x] Add deterministic tests for every adapter, resolver, cycle detector, and blast-radius query.
+- [x] Ensure parser failures are reported per file without aborting the whole analysis.
 - [ ] Milestone: `feat: multi-language dependency graph and cycle analysis`.
 
 Exit criteria: all five language adapters parse committed fixtures; cycles and blast radius are reproducible; unresolved imports are explicit; tests pass.

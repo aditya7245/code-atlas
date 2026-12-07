@@ -465,6 +465,244 @@ function buildComplexityMetrics(input, diagnostics) {
   ];
 }
 
+function buildParserMetrics(input, diagnostics) {
+  const { symbols, imports } = input;
+  const symbolCount = symbols?.length ?? 0;
+  const importCount = imports?.length ?? 0;
+  const resolvedImports = imports?.filter((i) => i.resolved).length ?? 0;
+  const externalImports = imports?.filter((i) => i.external).length ?? 0;
+  const unresolvedImports = imports?.filter((i) => !i.resolved && !i.external).length ?? 0;
+
+  const byLanguage = {};
+  for (const symbol of symbols ?? []) {
+    byLanguage[symbol.language] = (byLanguage[symbol.language] ?? 0) + 1;
+  }
+
+  const metrics = [
+    metric(
+      "parser.symbols.total",
+      "total symbols",
+      symbolCount,
+      "symbols",
+      "parser",
+      "symbols extracted across all parsed files",
+    ),
+    metric(
+      "parser.imports.total",
+      "total imports",
+      importCount,
+      "imports",
+      "parser",
+      "import statements extracted across all parsed files",
+    ),
+    metric(
+      "parser.imports.resolved",
+      "resolved imports",
+      resolvedImports,
+      "imports",
+      "parser",
+      "imports resolved to a repository file",
+    ),
+    metric(
+      "parser.imports.external",
+      "external imports",
+      externalImports,
+      "imports",
+      "parser",
+      "imports classified as external packages or system includes",
+    ),
+    metric(
+      "parser.imports.unresolved",
+      "unresolved imports",
+      unresolvedImports,
+      "imports",
+      "parser",
+      "imports that could not be resolved to a repository file or external",
+    ),
+  ];
+
+  for (const [language, count] of Object.entries(byLanguage).sort()) {
+    metrics.push(
+      metric(
+        `parser.symbols.byLanguage.${language}`,
+        `symbols in ${language}`,
+        count,
+        "symbols",
+        "parser",
+        `symbols extracted from ${language} files`,
+      ),
+    );
+  }
+
+  return metrics;
+}
+
+function buildGraphMetrics(input, diagnostics) {
+  const { nodes, edges, sccs, cycles, metrics: nodeMetrics } = input;
+  const fileNodes = nodes?.filter((n) => n.kind === "file").length ?? 0;
+  const symbolNodes = nodes?.filter((n) => n.kind === "symbol").length ?? 0;
+  const externalNodes = nodes?.filter((n) => n.kind === "external").length ?? 0;
+  const edgeCount = edges?.length ?? 0;
+  const internalEdges = edges?.filter((e) => !e.external && e.resolved).length ?? 0;
+  const externalEdges = edges?.filter((e) => e.external).length ?? 0;
+  const unresolvedEdges = edges?.filter((e) => !e.resolved && !e.external).length ?? 0;
+  const cycleCount = cycles?.length ?? 0;
+  const sccCount = sccs?.length ?? 0;
+  const multiNodeSccs = sccs?.filter((s) => s.length > 1).length ?? 0;
+  const selfLoops = cycles?.filter((c) => c.kind === "self-loop").length ?? 0;
+
+  // Fan-in/fan-out stats across file nodes
+  let maxFanIn = 0;
+  let maxFanOut = 0;
+  let maxDegree = 0;
+  let totalFanIn = 0;
+  let totalFanOut = 0;
+
+  for (const [nodeId, metric] of Object.entries(nodeMetrics ?? {})) {
+    const node = nodes?.find((n) => n.id === nodeId);
+    if (!node || node.kind !== "file") continue;
+    totalFanIn += metric.fanIn ?? 0;
+    totalFanOut += metric.fanOut ?? 0;
+    maxFanIn = Math.max(maxFanIn, metric.fanIn ?? 0);
+    maxFanOut = Math.max(maxFanOut, metric.fanOut ?? 0);
+    maxDegree = Math.max(maxDegree, metric.degree ?? 0);
+  }
+
+  const meanFanIn = fileNodes > 0 ? roundValue(totalFanIn / fileNodes) : null;
+  const meanFanOut = fileNodes > 0 ? roundValue(totalFanOut / fileNodes) : null;
+
+  return [
+    metric(
+      "graph.nodes.files",
+      "file nodes",
+      fileNodes,
+      "nodes",
+      "graph",
+      "file-level nodes in the dependency graph",
+    ),
+    metric(
+      "graph.nodes.symbols",
+      "symbol nodes",
+      symbolNodes,
+      "nodes",
+      "graph",
+      "symbol-level nodes in the dependency graph",
+    ),
+    metric(
+      "graph.nodes.external",
+      "external nodes",
+      externalNodes,
+      "nodes",
+      "graph",
+      "external and unresolved dependency nodes",
+    ),
+    metric(
+      "graph.edges.total",
+      "total edges",
+      edgeCount,
+      "edges",
+      "graph",
+      "directed dependency edges in the graph",
+    ),
+    metric(
+      "graph.edges.internal",
+      "internal edges",
+      internalEdges,
+      "edges",
+      "graph",
+      "edges between repository files",
+    ),
+    metric(
+      "graph.edges.external",
+      "external edges",
+      externalEdges,
+      "edges",
+      "graph",
+      "edges to external packages or system includes",
+    ),
+    metric(
+      "graph.edges.unresolved",
+      "unresolved edges",
+      unresolvedEdges,
+      "edges",
+      "graph",
+      "edges with unresolved import specifiers",
+    ),
+    metric(
+      "graph.cycles.total",
+      "total cycles",
+      cycleCount,
+      "cycles",
+      "graph",
+      "canonical cycles detected in the graph",
+    ),
+    metric(
+      "graph.cycles.multiNode",
+      "multi-node cycles",
+      multiNodeSccs,
+      "cycles",
+      "graph",
+      "cycles involving more than one file",
+    ),
+    metric(
+      "graph.cycles.selfLoops",
+      "self-loop cycles",
+      selfLoops,
+      "cycles",
+      "graph",
+      "files that import themselves",
+    ),
+    metric(
+      "graph.sccs.total",
+      "strongly connected components",
+      sccCount,
+      "components",
+      "graph",
+      "strongly connected components (SCCs) in the graph",
+    ),
+    metric(
+      "graph.fanIn.max",
+      "maximum fan-in",
+      maxFanIn,
+      "edges",
+      "graph",
+      "maximum incoming edges for any file node",
+    ),
+    metric(
+      "graph.fanOut.max",
+      "maximum fan-out",
+      maxFanOut,
+      "edges",
+      "graph",
+      "maximum outgoing edges for any file node",
+    ),
+    metric(
+      "graph.degree.max",
+      "maximum degree",
+      maxDegree,
+      "edges",
+      "graph",
+      "maximum sum of fan-in and fan-out for any file node",
+    ),
+    metric(
+      "graph.fanIn.mean",
+      "mean fan-in",
+      meanFanIn,
+      "edges",
+      "graph",
+      "mean incoming edges per file node",
+    ),
+    metric(
+      "graph.fanOut.mean",
+      "mean fan-out",
+      meanFanOut,
+      "edges",
+      "graph",
+      "mean outgoing edges per file node",
+    ),
+  ];
+}
+
 function buildAggregateMetrics(input, diagnostics) {
   const { profile, complexity } = input;
   const total = (profile?.counters.total ?? 0);
@@ -652,6 +890,62 @@ export function aggregateMetrics(options = {}) {
         METRIC_DIAGNOSTIC_CODES.MISSING_SECTION,
         "warning",
         "complexity input was not provided; complexity metrics are unavailable",
+      ),
+    );
+  }
+
+  // Parser section.
+  if (options.parser !== undefined) {
+    const sectionMetrics = buildParserMetrics(options.parser, diagnostics);
+    applyRanks(sectionMetrics);
+    sections.parser = sectionMetrics;
+    allMetrics.push(...sectionMetrics);
+  } else {
+    const unavailable = [
+      metric(
+        "parser.available",
+        "parser metrics available",
+        null,
+        "boolean",
+        "metrics",
+        "parser input was not provided; metrics are unavailable, not zero",
+      ),
+    ];
+    sections.parser = unavailable;
+    allMetrics.push(...unavailable);
+    diagnostics.push(
+      diagnostic(
+        METRIC_DIAGNOSTIC_CODES.MISSING_SECTION,
+        "warning",
+        "parser input was not provided; parser metrics are unavailable",
+      ),
+    );
+  }
+
+  // Graph section.
+  if (options.graph !== undefined) {
+    const sectionMetrics = buildGraphMetrics(options.graph, diagnostics);
+    applyRanks(sectionMetrics);
+    sections.graph = sectionMetrics;
+    allMetrics.push(...sectionMetrics);
+  } else {
+    const unavailable = [
+      metric(
+        "graph.available",
+        "graph metrics available",
+        null,
+        "boolean",
+        "metrics",
+        "graph input was not provided; metrics are unavailable, not zero",
+      ),
+    ];
+    sections.graph = unavailable;
+    allMetrics.push(...unavailable);
+    diagnostics.push(
+      diagnostic(
+        METRIC_DIAGNOSTIC_CODES.MISSING_SECTION,
+        "warning",
+        "graph input was not provided; graph metrics are unavailable",
       ),
     );
   }
