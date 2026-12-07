@@ -36,6 +36,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0019 | Local HTTP server with versioned JSON API and safety-guarded static serving | Accepted |
 | ADR-0020 | CLI emits a compact table by default and JSON with `--json` | Accepted |
 | ADR-0021 | Committed deterministic fixture repositories | Accepted |
+| ADR-0022 | Lexical parser with comment/string masking for JavaScript/TypeScript | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -449,3 +450,48 @@ Alternatives considered:
 Consequences: fixture repositories increase repository size slightly (~50 KB) but provide a stable, inspectable test bed. The generator script must be kept in sync with any fixture changes. CLI integration tests now run against `scan-basic` instead of the main repository, making them stable against main repo changes.
 
 Verification: `npm test` passes; fixture generator is deterministic (same output on repeated runs); CLI integration tests are stable; fixture repositories can be manually inspected with `code-atlas test/fixtures/scan-basic`.
+
+## ADR-0022: Lexical parser with comment/string masking for JavaScript/TypeScript
+
+Status: Accepted.
+
+Context: Phase 2 requires extracting imports and symbols from JavaScript/TypeScript files. A full AST parser (e.g., TypeScript compiler API, Babel, or tree-sitter) would add runtime or native dependencies, violating the zero-dependency policy (ADR-0001). The parser must be deterministic, fast, and produce byte-identical output across runs.
+
+Decision: implement a lexical parser using regex-based scanning with comment and string masking. The parser:
+- Masks line comments (`//`), block comments (`/* */`), string literals (`'`, `"`, `` ` ``) before scanning for patterns.
+- Extracts ESM imports (named, default, namespace, side-effect), CommonJS `require`, dynamic `import()` with literal strings, and re-exports (`export ... from`, `export * from`).
+- Extracts symbols: functions, classes, variables (const/let/var), methods, getters/setters, interfaces, type aliases, enums.
+- Tracks export status via `export` keyword prefix and `export { ... }` declarations.
+- Reports diagnostics for read errors and unsupported constructs; never crashes on malformed input.
+- Uses the global `adapterRegistry` for language dispatch; extensible for future languages.
+
+The adapter interface (`BaseAdapter`) defines a contract: `extract(text, filePath) -> { symbols, imports, diagnostics }`. Adapters are pure functions with no side effects.
+
+JavaScript/TypeScript adapter implementation details:
+- Single-pass masking produces a masked text and a line map for accurate line numbers.
+- Patterns are applied in order of specificity (e.g., `import default, { named } from` before `import { named } from`).
+- Named imports/exports are sorted alphabetically for deterministic ordering.
+- Dynamic imports with template literals or variables are excluded (non-deterministic).
+- Class context is tracked via brace depth to distinguish methods from functions.
+- End line estimation uses brace matching for block-bodied declarations.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve module specifiers to files (deferred to graph phase).
+- Does not handle complex TypeScript constructs (conditional types, mapped types, etc.) as symbols.
+- Arrow function expressions assigned to variables are detected; standalone arrows are not.
+- `export default` anonymous declarations may not produce a named symbol.
+- Nested block comments are handled only for languages that support them (handled by masking logic).
+
+Alternatives considered:
+
+- Full TypeScript compiler API. Rejected: adds ~50 MB dependency, native build steps, and version coupling.
+- Babel parser. Rejected: runtime dependency; slower; requires configuration.
+- tree-sitter with native bindings. Rejected: native dependency; platform-specific builds; version management.
+- `acorn`/`acorn-loose`. Rejected: runtime dependency; still requires AST traversal code.
+- Shelling out to `tsc` or `eslint`. Rejected: not deterministic across versions; requires external tooling.
+- No parser (defer to later). Rejected: dependency analysis is a core feature.
+
+Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2. Future language adapters (Python, C/C++, Java, Go) follow the same interface.
+
+Verification: 180+ unit tests covering imports, exports, symbols, masking, edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
