@@ -37,6 +37,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0020 | CLI emits a compact table by default and JSON with `--json` | Accepted |
 | ADR-0021 | Committed deterministic fixture repositories | Accepted |
 | ADR-0022 | Lexical parser with comment/string masking for JavaScript/TypeScript | Accepted |
+| ADR-0023 | Lexical parser with comment/string masking for Python | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -495,3 +496,46 @@ Alternatives considered:
 Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2. Future language adapters (Python, C/C++, Java, Go) follow the same interface.
 
 Verification: 180+ unit tests covering imports, exports, symbols, masking, edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
+
+## ADR-0023: Lexical parser with comment/string masking for Python
+
+Status: Accepted.
+
+Context: Phase 2 requires extracting imports and symbols from Python files. A full AST parser (e.g., Python's `ast` module via a subprocess, or a Node.js Python parser) would add runtime dependencies or complexity, violating the zero-dependency policy (ADR-0001). The parser must be deterministic, fast, and produce byte-identical output across runs.
+
+Decision: implement a lexical parser using regex-based scanning with comment and string masking, following the same adapter interface as JavaScript/TypeScript (ADR-0022). The Python adapter:
+- Masks line comments (`#`), triple-quoted strings (`"""` and `'''`), and regular strings (`"` and `'`) before scanning for patterns.
+- Extracts import statements: `import module`, `import module as alias`, `from module import name`, `from module import name as alias`, `from module import *`, and relative imports (`from .module`, `from ..module`, etc.).
+- Extracts symbols: functions (`def`, `async def`), classes, module-level variables, and type aliases (Python 3.10+ `type Name = ...`).
+- Tracks export status via `__all__` list/tuple.
+- Handles decorators (including stacked decorators) on functions and classes.
+- Reports diagnostics for read errors; never crashes on malformed input.
+- Uses the global `adapterRegistry` for language dispatch.
+
+Python adapter implementation details (`src/core/parser/python.js`):
+- Single-pass masking produces a masked text and a line map for accurate line numbers.
+- Import patterns are applied in order: `from ... import` (including relative) before `import`.
+- Relative imports with varying dot counts (`.`, `..`, `...`) are handled with specific regex patterns.
+- Named imports from `from ... import` are sorted alphabetically for deterministic ordering.
+- Class context is tracked via indentation to distinguish methods from functions.
+- End line estimation uses indentation tracking for block-bodied declarations.
+- Module-level variable extraction only occurs at indentation level 0 and outside class/function bodies.
+- Dunder names (`__xxx__`) are skipped as variables (special Python names); `__all__` is handled separately for export tracking.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve module specifiers to files (deferred to graph phase).
+- Does not extract nested class/function bodies as separate symbols beyond indentation tracking.
+- Does not handle `match`/`case` (Python 3.10+) as symbols.
+- Variable assignments inside functions/classes are not extracted (only module-level).
+- Lambda expressions assigned to variables extract the variable, not the lambda.
+
+Alternatives considered:
+- Python `ast` module via subprocess. Rejected: requires Python installation; subprocess overhead; version coupling.
+- Node.js Python parser library (e.g., `python-ast`). Rejected: runtime dependency; native bindings possible.
+- Full parser in Node.js. Rejected: large effort; grammar complexity.
+- No parser (defer to later). Rejected: dependency analysis is a core feature; Python is a major language.
+
+Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.2. Follows the same adapter interface as JavaScript/TypeScript for consistency.
+
+Verification: 60+ unit tests covering imports (absolute, relative, star), symbols (functions, classes, variables, methods), `__all__` export handling, decorators, masking (comments, strings, f-strings), edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.

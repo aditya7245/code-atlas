@@ -52,7 +52,7 @@ Goal: extract imports and symbols from JavaScript/TypeScript, Python, C/C++, Jav
 
 - [x] Define the language adapter interface: file classification, import extraction, symbol extraction, and parse diagnostics.
 - [x] Implement JavaScript/TypeScript parsing, including ESM, CommonJS, dynamic imports where deterministic, and re-exports.
-- [ ] Implement Python parsing, including absolute/relative imports and `__init__.py` package resolution.
+- [x] Implement Python parsing, including absolute/relative imports and `__init__.py` package resolution.
 - [ ] Implement C/C++ parsing, including `#include`, local/system include separation, and basic macro guards.
 - [ ] Implement Java parsing, including package declarations and import resolution.
 - [ ] Implement Go parsing, including package clauses, import blocks, aliases, and internal package rules.

@@ -531,6 +531,56 @@ Algorithm:
 
 Complexity: `O(B)` time and `O(B)` auxiliary memory per file, where `B` is file size.
 
+#### 6.2.1 JavaScript/TypeScript Adapter
+
+Implemented in `src/core/parser/javascript.js`. Registered for extensions: `js`, `jsx`, `mjs`, `cjs`, `ts`, `tsx`.
+
+Supported patterns:
+- ESM: `import ... from ...`, `import ...`, `export ... from ...`, `export ...`
+- CommonJS: `require(...)`, `module.exports`, `exports.x`
+- Dynamic: `import(...)` with literal specifiers only
+- Re-exports: `export { ... } from ...`, `export * from ...`
+- Symbols: function, class, const/let/var, interface, type, enum (TS)
+- Tracks export status via `export` keyword and `export { ... }` declarations
+
+Masking: single-pass masking handles line comments (`//`), block comments (`/* */`), strings (`'`, `"`), and template literals (`` ` ``). Nested block comments supported for TypeScript/Haskell/Rust/Swift style.
+
+Limitations (explicit):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve module specifiers to files (deferred to graph phase).
+- Does not handle complex TypeScript constructs (conditional types, mapped types) as symbols.
+- Arrow function expressions assigned to variables are detected; standalone arrows are not.
+- `export default` anonymous declarations may not produce a named symbol.
+
+#### 6.2.2 Python Adapter
+
+Implemented in `src/core/parser/python.js`. Registered for extensions: `py`, `pyw`, `pyi`.
+
+Supported patterns:
+- `import module`
+- `import module as alias`
+- `from module import name`
+- `from module import name as alias`
+- `from module import *`
+- `from .module import name` (relative imports, single dot)
+- `from ..module import name` (parent package imports, double dot)
+- `from ...module import name` (grandparent and higher, triple dot)
+- Symbols: `def` (functions), `async def`, `class`, module-level variables
+- `__all__` export list (list or tuple form)
+- Decorators on functions and classes (including stacked decorators)
+- Type aliases (Python 3.10+): `type Name = ...`
+
+Masking: single-pass masking handles line comments (`#`), triple-quoted strings (`"""` and `'''`), and regular strings (`"` and `'`). Escaped quotes within strings are handled correctly. F-strings, raw strings, and bytes literals are masked as strings.
+
+Limitations (explicit):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve module specifiers to files (deferred to graph phase).
+- Does not extract nested class/function bodies as separate symbols beyond indentation tracking.
+- Does not handle `match`/`case` (Python 3.10+) as symbols.
+- Variable assignments inside functions/classes are not extracted (only module-level).
+- Dunder names (`__xxx__`) are skipped as variables (except `__all__` for export tracking).
+- Lambda expressions assigned to variables extract the variable, not the lambda.
+
 Edge cases and failure modes:
 
 - Empty file: no symbols, no edges, no error.

@@ -50,9 +50,9 @@ describe("parseFile", () => {
   });
 
   it("returns empty for file without adapter", async () => {
-    // Python file - no adapter registered yet
-    const code = "import os";
-    const result = await parseFile(code, "src/main.py");
+    // CSS file - no adapter registered
+    const code = ".foo { color: red; }";
+    const result = await parseFile(code, "src/styles.css");
 
     assert.deepEqual(result.symbols, []);
     assert.deepEqual(result.imports, []);
