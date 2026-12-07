@@ -7,7 +7,7 @@
  * for filesystem access and containment checks.
  */
 
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 /** Longest repository-relative path accepted by the scanner. */
 export const MAX_RELATIVE_PATH_LENGTH = 4096;
@@ -101,6 +101,18 @@ export function baseName(relativePath) {
  * @param {string} candidate
  * @returns {boolean}
  */
+/**
+ * Join a root directory with a repository-relative path, returning an absolute
+ * path suitable for filesystem access.
+ *
+ * @param {string} root
+ * @param {string} relativePath
+ * @returns {string}
+ */
+export function absolutePath(root, relativePath) {
+  return join(root, ...relativePath.split("/"));
+}
+
 export function isPathWithin(root, candidate) {
   const rel = relative(root, candidate);
   if (rel === "") return true;

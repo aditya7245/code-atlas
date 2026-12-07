@@ -29,7 +29,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0012 | Reproducible benchmark evidence protocol | Accepted (policy; harness pending) |
 | ADR-0013 | Public-repository case studies at pinned revisions | Proposed (design; not implemented) |
 | ADR-0014 | File-level dependency graph by default | Accepted (design; implementation pending) |
-| ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted (design; implementation pending) |
+| ADR-0015 | Documented complexity proxy instead of full cyclomatic complexity | Accepted |
 | ADR-0016 | Hand-written deterministic repository discovery | Accepted |
 | ADR-0017 | Line-based LOC and comment classification | Accepted |
 
@@ -302,7 +302,7 @@ Verification: graph tests at file level; future opt-in symbol edges must preserv
 
 ## ADR-0015: Documented complexity proxy instead of full cyclomatic complexity
 
-Status: Accepted (design; implementation pending).
+Status: Accepted.
 
 Context: True cyclomatic complexity requires a full AST and control-flow graph per language. With zero dependencies and five languages, that is a large, error-prone effort. A transparent proxy can still surface risky files if its limitations are explicit.
 

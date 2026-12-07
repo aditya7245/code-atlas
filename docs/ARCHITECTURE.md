@@ -452,6 +452,45 @@ LOC edge cases and failure modes:
 
 LOC trade-offs: a line-based lexical heuristic is deterministic, dependency-free, and fast, but it is not a parser and will misclassify unusual constructs such as multi-line template literals or here-documents. Reading whole files up to a fixed cap is simpler than streaming and gives exact content hashes, at the cost of memory proportional to the cap. `lstat` followed by `readFile` is not a race-free `O_NOFOLLOW` open on every platform; a local attacker who can swap a path between the two calls is outside the current threat model, and this residual TOCTOU is documented rather than hidden. Counting a code line with a trailing comment as source (rather than splitting the line) keeps the categories mutually exclusive and the total exact; the alternative would require column-level attribution and a more complex, less explainable model.
 
+#### Complexity profiling (Implemented)
+
+After LOC profiling, the scanner enriches each `FileRecord` with a documented complexity proxy. This is a heuristic, not a true cyclomatic complexity calculation. It operates on line-oriented text using language-specific branch keywords and brace/indentation tracking to estimate nesting depth.
+
+**Limitations (explicit and documented):**
+- Does not parse language grammar; operates on lexical tokens only.
+- Does not handle ternary operators, short-circuit operators, or implicit branches (e.g., `&&`/`||` chains) as separate branches.
+- Does not account for exception handling (try/catch/finally) in languages where it affects control flow.
+- Nesting depth is tracked via braces `{}` and indentation for languages that use significant indentation (Python). It does not track `do/while`, `switch/case`, or label nesting.
+- Comment and string masking is best-effort; complex nested strings or template literals may be misclassified.
+- The proxy is language-sensitive; unsupported languages fall back to a generic brace/keyword set.
+- The score is a dimensionless proxy value, not a cyclomatic complexity number. It should not be compared across languages or treated as a precise defect predictor.
+
+**Formula (version 1.0.0):**
+```
+branchCount = total occurrences of branch keywords outside comments/strings
+maxNestingDepth = maximum brace/indentation nesting level encountered
+score = branchCount + maxNestingDepth * 0.1
+```
+The weighting (0.1 for nesting) keeps branch count as the dominant factor while still surfacing deeply nested code. Both components are reported separately so consumers can apply their own weighting. The formula version is emitted with every result.
+
+**Algorithm:**
+1. For each profiled file, read the content again (or reuse if cached) and split into lines.
+2. Mask comments and string literals using the same comment profiles as LOC profiling.
+3. Count branch keywords in masked text using word-boundary matching per language.
+4. Track nesting depth: brace counting for C-style languages, indentation tracking for Python.
+5. Compute score and emit enriched `FileRecord` with `complexity: { branchCount, maxNestingDepth, score, formulaVersion }`.
+
+**Complexity:** `O(B + L * K)` time and `O(B)` memory per file, where `B` is file size, `L` is line count, and `K` is the number of branch keywords for the language.
+
+**Edge cases and failure modes:**
+- Empty file: returns zero complexity with `COMPLEXITY_EMPTY_CONTENT` diagnostic.
+- File unreadable during complexity pass: `COMPLEXITY_READ_FAILED` diagnostic, complexity null.
+- File skipped due to failed LOC profiling: `COMPLEXITY_SKIPPED` diagnostic, complexity null.
+- Invalid path or record: `COMPLEXITY_INVALID_PATH`, `COMPLEXITY_PATH_TOO_LONG`, or `COMPLEXITY_INVALID_FILE_RECORD` diagnostic.
+- Binary/oversized files from discovery: skipped without reading, `COMPLEXITY_SKIPPED` diagnostic.
+
+**Trade-offs:** A lexical heuristic is deterministic, dependency-free, and fast, but it is not a parser. It misclassifies ternary operators, short-circuit chains, and complex string/template constructs. The score is a proxy, not cyclomatic complexity, and must not be treated as a precise defect predictor. The formula version is emitted to detect algorithm changes.
+
 ### 6.2 Parser
 
 Purpose: extract symbols and imports from supported languages without a full AST dependency.

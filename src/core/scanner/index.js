@@ -45,6 +45,13 @@ export {
   countLines,
   profileRepositoryLines,
 } from "./profile.js";
+export {
+  COMPLEXITY_DIAGNOSTIC_CODES,
+  COMPLEXITY_SCHEMA_VERSION,
+  COMPLEXITY_FORMULA_VERSION,
+  computeComplexity,
+  profileRepositoryComplexity,
+} from "./complexity.js";
 export { GIT_METADATA_CODES, readGitMetadata } from "./git-metadata.js";
 export { createNodeFs } from "./node-fs.js";
 export {
