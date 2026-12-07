@@ -33,6 +33,7 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0016 | Hand-written deterministic repository discovery | Accepted |
 | ADR-0017 | Line-based LOC and comment classification | Accepted |
 | ADR-0018 | Deterministic metrics aggregation with stable ordering | Accepted |
+| ADR-0019 | Local HTTP server with versioned JSON API and safety-guarded static serving | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -378,3 +379,23 @@ Alternatives considered:
 Consequences: the flattened array duplicates section membership (each metric lives in both `sections` and `metrics`), which is intentional — tables and JSON output share one ordering while readers retain grouping. Parser, graph, and history metrics are not yet produced; their sections emit unavailable metrics until Phases 2-3.
 
 Verification: unit tests for metric contracts, section and metric ordering, ranks, rounding, missing-section and division-by-zero diagnostics, no absolute paths in output, determinism across runs and input orders, plus a CLI end-to-end test that scans this repository and compares two runs byte-for-byte.
+
+## ADR-0019: Local HTTP server with versioned JSON API and safety-guarded static serving
+
+Status: Accepted.
+
+Context: Phase 1 requires a local HTTP server that exposes the analysis results as versioned JSON and (later) serves the visualizer's static assets. The server runs on the developer's machine and can read the repository, so it must be confined to `127.0.0.1`, must never leak absolute paths or repository contents in errors, and must reject path traversal, null bytes, and symlink escapes in static requests. It must use only Node.js built-ins (ADR-0001).
+
+Decision: implement `src/cli/server` as an `http` server that binds to `127.0.0.1` by default, runs the analysis pipeline once at startup, and serves every request from the frozen `MetricsReport` snapshot. It exposes `GET /api/v1/health` and `GET /api/v1/analysis` with a stable JSON error shape, and serves static assets from a document root only after normalizing and containment-checking the request path. Static rejections (null byte, traversal, symlink escape) return stable 400 JSON errors; missing assets return 404. The server is started from `bin/cli.js` when `--port`, `--host`, or `--no-open` is passed together with a repository.
+
+Alternatives considered:
+
+- Re-run analysis on every request. Rejected because it would make response latency variable and could produce non-deterministic or changing payloads; a frozen snapshot guarantees byte-identical responses.
+- A full web framework (Express-like). Rejected because it adds a runtime dependency; the route surface is small enough for `node:http`.
+- Bind to `0.0.0.0` or allow `--host` any address. Rejected because the server must be local-only by default (ADR-0004); `--host` is still accepted but defaults to loopback.
+- Follow symlinks when serving static assets. Rejected because symlink escapes could expose files outside the document root; `lstat` plus containment checking is safer.
+- Serve static assets without containment checks. Rejected because path traversal and null bytes would expose arbitrary filesystem files.
+
+Consequences: the snapshot is stale for as long as the server runs (acceptable for a local dev tool); a dedicated static document root (`src/web/public`) exists but is empty until the Phase 4 UI lands, so static requests currently return 404. The HTTP layer stays free of analysis concerns.
+
+Verification: server unit tests for health, analysis, byte-identical responses across instances, 404/405 handling, loopback binding, and 503 when no report; safety tests for null byte, path traversal, symlink escape, missing-asset 404 without path leakage, and MIME typing; CLI integration test that starts the server and confirms it binds rather than reporting unimplemented; `npm test` passes.

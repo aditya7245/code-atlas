@@ -88,13 +88,42 @@ test("a second repository is rejected", () => {
   assert.match(result.stderr, /UNEXPECTED_ARGUMENT: unexpected argument "two"/);
 });
 
-test("valid options reach the command boundary without pretending to analyze", () => {
-  const result = run("--port", "0", "--host", "127.0.0.1", "--no-open", ".");
+test("valid options with a repository start the local server instead of reporting unimplemented", async () => {
+  const { spawn } = await import("node:child_process");
+  const port = 4199;
 
-  assert.equal(result.status, 3);
+  const child = spawn(process.execPath, [cliPath, "--port", String(port), "--host", "127.0.0.1", "--no-open", root], {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  let stderr = "";
+  child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+
+  // Give the server time to bind, then terminate it.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  child.kill();
+
+  await new Promise((resolve) => child.on("exit", resolve));
+
+  assert.ok(!stderr.includes("NOT_IMPLEMENTED"), `server should be implemented, got: ${stderr}`);
+  assert.ok(stderr.includes("server listening on"), `server should bind, got: ${stderr}`);
+});
+
+test("server options without a repository are a usage error", () => {
+  const result = run("--port", "8080");
+
+  assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /NOT_IMPLEMENTED: repository analysis is not available/);
-  assert.match(result.stderr, /Run `code-atlas --help` for usage\./);
+  assert.match(result.stderr, /INVALID_REPOSITORY: a repository path is required/);
+});
+
+test("--no-open without a repository is a usage error", () => {
+  const result = run("--no-open");
+
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /INVALID_REPOSITORY: a repository path is required/);
 });
 
 test("double dash treats the following token as the repository path", () => {
@@ -170,13 +199,13 @@ test("repository analysis output is deterministic across runs", () => {
   assert.equal(first.stderr, second.stderr);
 });
 
-test("server options remain unimplemented and do not run analysis", () => {
+test("server options without a repository are usage errors, not unimplemented", () => {
   for (const args of [["--port", "4173"], ["--host", "127.0.0.1"], ["--no-open"]]) {
     const result = run(...args);
 
-    assert.equal(result.status, 3);
+    assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
-    assert.match(result.stderr, /NOT_IMPLEMENTED: repository analysis is not available/);
+    assert.match(result.stderr, /INVALID_REPOSITORY: a repository path is required/);
   }
 });
 

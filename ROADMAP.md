@@ -36,8 +36,8 @@ Goal: turn a local Git repository into deterministic file, size, and complexity 
 - [x] Implement LOC profiling: total lines, source lines, blank lines, comment lines, and per-file/per-directory rollups.
 - [x] Implement a documented complexity proxy (for example, branch/keyword density and nesting depth) with explicit limitations.
 - [x] Add deterministic metrics aggregation and stable sorting for CLI tables and JSON output.
-- [ ] Implement the local Node.js HTTP server with static file serving and versioned JSON API endpoints.
-- [ ] Add path-traversal, null-byte, and symlink-escape protections to static serving.
+- [x] Implement the local Node.js HTTP server with static file serving and versioned JSON API endpoints.
+- [x] Add path-traversal, null-byte, and symlink-escape protections to static serving.
 - [ ] Render a compact CLI summary using tabular numbers and the slate palette rules.
 - [ ] Create deterministic fixture repositories under `test/fixtures` for scan, ignore, binary, and LOC cases.
 - [ ] Add `node --test` coverage for argument parsing, scanner rules, profiler math, and server safety.

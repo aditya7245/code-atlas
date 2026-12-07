@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes. Complexity scoring, parsing, graph analysis, Git mining, the local server, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes; `src/cli/analysis` runs the discovery/profile/complexity/metrics pipeline; `src/cli/server` implements the local HTTP server with a versioned JSON API and safety-guarded static serving. Parsing, graph analysis, Git mining, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -369,20 +369,22 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 | `inputFingerprint` | string | Deterministic input hash. |
 | `run` | object | Non-deterministic operational metadata, excluded from fingerprints and exports. |
 
-### 5.10 API and export shapes (Target)
+### 5.10 API and export shapes
 
-The local server exposes versioned JSON under `/api/v1/`:
+The local server (`src/cli/server`) binds to `127.0.0.1` by default and exposes versioned JSON under `/api/v1/`. The analysis runs once at startup and every request is served from the deterministic snapshot, so responses are byte-identical across requests.
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /api/v1/health` | Liveness and schema version. |
-| `GET /api/v1/analysis` | Full `AnalysisResult`. |
-| `GET /api/v1/graph` | Graph payload for the visualizer. |
-| `GET /api/v1/search?q=` | Ranked file and symbol results. |
-| `GET /api/v1/time-travel?commit=` | Snapshot-scoped analysis. |
-| `GET /api/v1/diff?base=&head=` | E1 diff impact summary. |
-| `GET /` and static assets | Local visualizer. |
-| `WS /ws` | Optional live updates; degrade to polling when unavailable. |
+| Endpoint | Status | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/health` | Implemented | Liveness and schema version. |
+| `GET /api/v1/analysis` | Implemented | Full `MetricsReport` (the deterministic snapshot). |
+| `GET /api/v1/graph` | Target | Graph payload for the visualizer (Phase 2). |
+| `GET /api/v1/search?q=` | Target | Ranked file and symbol results (Phase 4). |
+| `GET /api/v1/time-travel?commit=` | Target | Snapshot-scoped analysis (Phase 5). |
+| `GET /api/v1/diff?base=&head=` | Target | E1 diff impact summary (E1). |
+| `GET /` and static assets | Implemented (guarded) | Static visualizer assets with path-traversal, null-byte, and symlink-escape protection. No visualizer UI exists yet; missing assets return 404. |
+| `WS /ws` | Target | Optional live updates; degrade to polling when unavailable (Phase 4). |
+
+Static serving is confined to the document root. Null bytes, `..` traversal segments, and symlinks that escape the root are rejected with stable JSON errors before any filesystem read. Absolute document-root paths never appear in error messages.
 
 Error shape: `{ "error": { "code": string, "message": string } }`. Codes are stable and documented. Messages must not contain absolute paths or repository contents beyond the local user's request.
 
@@ -624,6 +626,42 @@ Edge cases and failure modes:
 - Conflicting formulas: version every formula; never mix versions in one report.
 
 Trade-offs: a single aggregation layer is easier to explain and test, but it must not hide provenance. Every value carries its source and formula version so a reviewer can trace it back. Flattening all sections into one sorted `metrics` array makes CLI tables and JSON output share a single ordering; the canonical section order in `sections` preserves grouping for readers.
+
+### 6.6 Local HTTP server
+
+Purpose: serve the deterministic analysis snapshot over a local HTTP API and guard any static asset serving.
+
+Status: implemented in `src/cli/server`. The server binds to `127.0.0.1` by default (never a public address), runs the analysis pipeline once at startup, and serves every request from the frozen `MetricsReport` snapshot so responses are byte-identical across requests.
+
+Routes:
+
+- `GET /api/v1/health` -> `{ status, schemaVersion, apiVersion }` (200).
+- `GET /api/v1/analysis` -> the full `MetricsReport` (200), or `API_NOT_IMPLEMENTED` (503) when no report is available.
+- `GET /api/v1/*` otherwise -> `API_NOT_FOUND` (404).
+- Non-GET API methods -> `API_METHOD_NOT_ALLOWED` (405).
+- `GET /<path>` -> static asset from the document root, or a stable JSON error.
+
+Static serving safety:
+
+- Request paths are normalized (backslashes to slashes, duplicate slashes collapsed).
+- Null bytes are rejected (`INVALID_PATH`, 400).
+- `..` traversal segments are rejected (`PATH_TRAVERSAL`, 400).
+- The resolved absolute path is containment-checked against the document root; escapes are rejected (`PATH_TRAVERSAL`, 400).
+- The final component is checked with `lstat`; symlinks are never followed, and symlinks escaping the root are rejected (`SYMBOLIC_LINK_ESCAPE`, 400).
+- Missing files and non-file targets return `API_NOT_FOUND` (404).
+- Error messages never contain the absolute document root or repository paths.
+
+Error shape: `{ error: { code, message, apiVersion } }` with stable codes. No absolute paths or repository contents leak in responses.
+
+Complexity: each request is `O(1)` for API routes (served from the in-memory snapshot) and `O(R)` for static path normalization plus a single `lstat` for static assets, where `R` is request-path length.
+
+Failure modes and degradation:
+
+- Port already in use: the listen error is reported on stderr with an actionable message and the process exits `RUNTIME` (exit 2).
+- Repository analysis failure at startup: reported as a repository error with a stable code; the server does not start.
+- WebSocket is not implemented in this milestone; the API is HTTP-only and degrades cleanly (no live updates).
+
+Trade-offs: running the analysis once at startup keeps the HTTP layer free of analysis concerns and guarantees byte-identical responses, but the snapshot is stale for as long as the server runs. A live re-scan per request or a WebSocket time-travel channel is deferred to later phases.
 
 ## 7. Invariants and determinism contract
 

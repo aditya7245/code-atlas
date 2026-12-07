@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
-import { discoverRepository } from "../src/core/scanner/discovery.js";
-import { createNodeFs } from "../src/core/scanner/node-fs.js";
 import {
   REPOSITORY_ERROR_CODES,
   RepositoryError,
 } from "../src/core/scanner/errors.js";
-import { profileRepositoryLines } from "../src/core/scanner/profile.js";
-import { profileRepositoryComplexity } from "../src/core/scanner/complexity.js";
-import { aggregateMetrics } from "../src/core/metrics/metrics.js";
+import { analyzeRepository } from "../src/cli/analysis.js";
+import { createServer as createHttpServer } from "../src/cli/server/server.js";
 import {
   CLI_ERROR_CODES,
   CliUsageError,
@@ -25,9 +22,7 @@ function readPackageJson() {
   );
 }
 
-/** Whether the caller asked for server mode. Server options are reserved for
- * the local HTTP server milestone; until then any server flag keeps the
- * command at the NOT_IMPLEMENTED boundary rather than running analysis. */
+/** Whether the caller asked for the local HTTP server mode. */
 function isServerRequested(argv) {
   return argv.some(
     (token) =>
@@ -49,12 +44,20 @@ function exitCodeForRepositoryError(code) {
   }
 }
 
+/**
+ * Run the analysis pipeline once and print a deterministic JSON report.
+ * This is the non-server command path.
+ *
+ * @param {object} options
+ * @param {{ name: string, version: string }} identity
+ * @returns {Promise<number>} a process exit code
+ */
 async function runAnalysis(options, identity) {
   const repository = options.repository ?? process.cwd();
 
-  let discovery;
+  let analysis;
   try {
-    discovery = await discoverRepository({ root: repository, fs: createNodeFs() });
+    analysis = await analyzeRepository({ root: repository });
   } catch (error) {
     if (error instanceof RepositoryError) {
       process.stderr.write(
@@ -66,38 +69,64 @@ async function runAnalysis(options, identity) {
     throw error;
   }
 
-  const profiled = await profileRepositoryLines({
-    root: repository,
-    files: discovery.discovery.files,
-    fs: createNodeFs(),
-  });
-
-  const complexity = await profileRepositoryComplexity({
-    root: repository,
-    files: profiled.files,
-    fs: createNodeFs(),
-  });
-
-  const report = aggregateMetrics({
-    repository: discovery.discovery.repository,
-    counters: discovery.discovery.counters,
-    languages: discovery.discovery.languages,
-    profile: profiled,
-    complexity: complexity,
-    diagnostics: [
-      ...discovery.discovery.diagnostics,
-      ...profiled.diagnostics,
-      ...complexity.diagnostics,
-    ],
-    formulaVersions: {
-      complexity: complexity.files.length > 0
-        ? complexity.files[0].complexity?.formulaVersion ?? ""
-        : "",
-    },
-  });
-
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.stdout.write(`${JSON.stringify(analysis.report, null, 2)}\n`);
   return EXIT_CODES.SUCCESS;
+}
+
+/**
+ * Run the analysis pipeline once, then start the local HTTP server that
+ * serves the deterministic snapshot over a versioned JSON API and static
+ * assets. The process stays alive serving requests until it is terminated.
+ *
+ * @param {object} options
+ * @param {{ name: string, version: string }} identity
+ * @returns {Promise<number>} a process exit code
+ */
+async function runServer(options, identity) {
+  const repository = options.repository;
+
+  let analysis;
+  try {
+    analysis = await analyzeRepository({ root: repository });
+  } catch (error) {
+    if (error instanceof RepositoryError) {
+      process.stderr.write(
+        `${identity.name}: ${error.code}: ${error.message}\n`,
+      );
+      process.stderr.write(`Run \`${identity.name} --help\` for usage.\n`);
+      return exitCodeForRepositoryError(error.code);
+    }
+    throw error;
+  }
+
+  return new Promise((resolve) => {
+    const server = createHttpServer({
+      report: analysis.report,
+    });
+
+    server.listen(options.port, options.host, () => {
+      const address = server.address();
+      const host =
+        typeof address === "string" ? address : address?.address ?? options.host;
+      const port =
+        typeof address === "string" ? options.port : address?.port ?? options.port;
+      process.stderr.write(
+        `${identity.name}: server listening on http://${host}:${port}/\n`,
+      );
+      process.stderr.write(
+        `Serving analysis for ${repository}. Use \`--no-open\` to skip browser launch.\n`,
+      );
+      resolve(EXIT_CODES.SUCCESS);
+    });
+
+    server.on("error", (error) => {
+      process.stderr.write(
+        `${identity.name}: unable to start server: ${error.message}\n`,
+      );
+      process.stderr.write(`Run \`${identity.name} --help\` for usage.\n`);
+      resolve(EXIT_CODES.RUNTIME);
+    });
+  });
 }
 
 async function main(argv, identity) {
@@ -125,13 +154,17 @@ async function main(argv, identity) {
     return EXIT_CODES.SUCCESS;
   }
 
-  if (options.repository === null || isServerRequested(argv)) {
+  if (options.repository === null) {
     process.stderr.write(
-      `${identity.name}: ${CLI_ERROR_CODES.NOT_IMPLEMENTED}: ` +
-        "repository analysis is not available in this build yet.\n",
+      `${identity.name}: ${CLI_ERROR_CODES.INVALID_REPOSITORY}: ` +
+        "a repository path is required\n",
     );
     process.stderr.write(`Run \`${identity.name} --help\` for usage.\n`);
-    return EXIT_CODES.NOT_IMPLEMENTED;
+    return EXIT_CODES.USAGE;
+  }
+
+  if (isServerRequested(argv)) {
+    return runServer(options, identity);
   }
 
   return runAnalysis(options, identity);
