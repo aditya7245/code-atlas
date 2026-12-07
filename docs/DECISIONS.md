@@ -584,3 +584,49 @@ Alternatives considered:
 Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.3. Follows the same adapter interface as JavaScript/TypeScript and Python for consistency.
 
 Verification: 80+ unit tests covering includes (system, local), function definitions, class/struct/union, namespace, enum, typedef, using alias, macros, macro guards, comment/string masking, edge cases, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
+
+## ADR-0025: Lexical parser with comment/string masking for Java
+
+Status: Accepted.
+
+Context: Phase 2 requires extracting imports and symbols from Java files. A full AST parser (e.g., JavaParser via subprocess, or a Node.js Java parser) would add runtime dependencies or complexity, violating the zero-dependency policy (ADR-0001). The parser must be deterministic, fast, and produce byte-identical output across runs. Java syntax includes generics, annotations, records, sealed classes, and text blocks.
+
+Decision: implement a lexical parser using regex-based scanning with comment and string masking, following the same adapter interface as JavaScript/TypeScript (ADR-0022), Python (ADR-0023), and C/C++ (ADR-0024). The Java adapter:
+- Masks line comments (`//`), block comments (`/* ... */`), string literals (`"..."`), character literals (`'...'`), and text blocks (`"""..."""`) before scanning for patterns.
+- Extracts package declarations and import statements (regular, static, on-demand `.*`).
+- Extracts class, interface, enum, record, and annotation type declarations with modifiers.
+- Extracts method declarations (including generics, throws clauses, annotations) and constructors (not as separate symbols).
+- Extracts field declarations with modifiers and annotations.
+- Detects exported symbols via `public` modifier or common framework annotations (`@Component`, `@Service`, `@Entity`, `@RestController`, etc.).
+- Handles stacked annotations on types, methods, and fields.
+- Reports diagnostics for read errors; never crashes on malformed input.
+- Uses the global `adapterRegistry` for language dispatch.
+
+Java adapter implementation details (`src/core/parser/java.js`):
+- Single-pass masking produces a masked text and a line map for accurate line numbers.
+- Brace depth tracking determines nesting level for type, method, and field extraction.
+- Type declarations are only extracted at the appropriate nesting level (top-level or directly inside enclosing type), excluding local classes inside methods.
+- Method and field extraction only occurs when directly inside a type body (not inside method bodies).
+- Import patterns distinguish regular, static, and on-demand imports.
+- Export detection checks for `public` modifier and known framework annotations.
+- Deterministic ordering via code-unit sorting of symbols, imports, and diagnostics.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve import paths to files (deferred to graph phase).
+- Does not handle complex generics in full detail.
+- Does not extract local variables inside method bodies.
+- Annotation parameter values are not parsed in detail.
+- Nested classes are extracted but nesting context is limited.
+- Lambdas and method references are not extracted as symbols.
+- Local classes inside methods are not extracted.
+
+Alternatives considered:
+- JavaParser library via subprocess. Rejected: requires Java installation; subprocess overhead; version coupling.
+- Node.js Java parser library. Rejected: runtime dependency; native bindings possible.
+- Full parser in Node.js. Rejected: large effort; Java grammar complexity with generics, annotations, type inference.
+- No parser (defer to later). Rejected: Java is a major language; dependency analysis needs it.
+
+Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.4. Follows the same adapter interface as JavaScript/TypeScript, Python, and C/C++ for consistency.
+
+Verification: 83 unit tests covering imports (regular, static, on-demand), symbols (classes, interfaces, enums, records, annotations, methods, fields), nested classes, annotations, export detection, masking (comments, strings, text blocks), edge cases, line number accuracy, and determinism; integration tests via `parseRepository`; all tests pass deterministically.

@@ -632,6 +632,47 @@ Edge cases and failure modes:
 
 Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. C/C++ declarator syntax is notoriously complex; the heuristic captures common patterns but will miss edge cases. Type resolution, macro expansion, and template instantiation are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
 
+#### 6.2.4 Java Adapter
+
+Implemented in `src/core/parser/java.js`. Registered for extension: `java`.
+
+Supported patterns:
+- Package declarations: `package com.example;`
+- Import statements: `import package.Class;`, `import package.*;`, `import static package.Class;`, `import static package.*;`
+- Class declarations: `class`, `abstract class`, `final class`, `sealed class`, `non-sealed class`, `public/protected/private` modifiers
+- Interface declarations: `interface`, `extends`, generics
+- Enum declarations: `enum`, with constants and methods
+- Record declarations (Java 16+): `record Name(type field, ...) { ... }`
+- Annotation type declarations: `@interface Name { ... }`
+- Method declarations: `modifiers returnType name(params) [throws] { ... }` or `;` (abstract)
+- Constructor declarations (not extracted as separate symbols)
+- Field declarations: `modifiers type name [= value] (, name [= value])* ;`
+- Annotations on types, methods, and fields (including stacked annotations)
+- Export detection: `public` modifier or common framework annotations (`@Component`, `@Service`, `@Entity`, `@RestController`, `@Repository`, `@Controller`, `@Table`, `@Export`, `@PublicApi`)
+
+Masking: single-pass masking handles line comments (`//`), block comments (`/* ... */`), string literals (`"..."`), character literals (`'...'`), and text blocks (`"""..."""`). Escaped characters within strings/chars are handled correctly.
+
+Limitations (explicit and documented):
+- Not a full parser; operates on lexical tokens only.
+- Does not resolve import paths to files (deferred to graph phase).
+- Does not handle complex generics in full detail.
+- Does not extract local variables inside method bodies.
+- Annotation parameter values are not parsed in detail.
+- Nested classes are extracted but nesting context is limited.
+- Lambdas and method references are not extracted as symbols.
+- Local classes inside methods are not extracted.
+
+Edge cases and failure modes:
+
+- Empty file: no symbols, no imports, no error.
+- Malformed syntax: diagnostic with file, line, language, and reason; continue.
+- Text blocks: multi-line text blocks are masked but not fully tracked across lines.
+- Very large file: enforce the scanner size cap before parsing.
+- Package-private (no modifier) fields and classes are extracted.
+- Static nested classes are extracted; inner classes are extracted; anonymous and local classes are not.
+
+Trade-offs: regex and masking are predictable and dependency-free, but they are not a full parser. Java's generics and annotation syntax add complexity; the heuristic captures common patterns but will miss edge cases. Type resolution and annotation processing are out of scope. This is a deliberate trade for zero dependencies and byte-identical output; revisit only with an ADR that justifies a parser dependency.
+
 ### 6.3 Graph
 
 Purpose: resolve imports, detect cycles, and compute impact.
