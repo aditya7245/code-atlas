@@ -153,7 +153,7 @@ async function loadAnalysis() {
     return;
   }
 
-  // Success
+  // Success - store the metrics report
   state.report = result.report;
   elements.graphOverlay.innerHTML = "";
   elements.statusConnection.textContent = "Connected";
@@ -161,18 +161,50 @@ async function loadAnalysis() {
   // Update repository info
   updateRepoInfo(result.report);
 
-  // Initialize graph view with the report
-  if (state.currentView === "graph") {
-    initializeGraphView(elements.graphCanvas, elements.graphOverlay, state.report);
-  }
-
   // Initialize tables
   initializeTables(result.report);
 
   // Update status bar
   updateStatusBar(result.report);
 
+  // Fetch graph data for visualization
+  await loadGraph();
+
   showToast("success", "Analysis loaded", `${result.report.counters?.["scanner.files.included"] ?? 0} files analyzed`);
+}
+
+async function loadGraph() {
+  try {
+    const graph = await apiClient.getGraph();
+    state.graph = graph;
+    
+    // Combine graph data into report for GraphView
+    const reportWithGraph = {
+      ...state.report,
+      graph: graph
+    };
+    
+    // Initialize graph view with the combined report
+    if (state.currentView === "graph") {
+      initializeGraphView(elements.graphCanvas, elements.graphOverlay, reportWithGraph);
+    }
+    
+    // Update status bar with actual graph counts
+    updateStatusBarFromGraph(graph);
+  } catch (error) {
+    console.warn("Failed to load graph data:", error);
+    // Fall back to metrics-only status bar
+    updateStatusBar(state.report);
+    showToast("warning", "Graph unavailable", "Using metrics-only view");
+  }
+}
+
+function updateStatusBarFromGraph(graph) {
+  const nodes = graph.nodes?.filter(n => n.kind === "file").length ?? 0;
+  const edges = graph.edges?.length ?? 0;
+
+  elements.statusNodes.textContent = `${formatNumber(nodes)} nodes`;
+  elements.statusEdges.textContent = `${formatNumber(edges)} edges`;
 }
 
 function updateRepoInfo(report) {
