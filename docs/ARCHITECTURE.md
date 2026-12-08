@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes; `src/core/parser` implements multi-language import and symbol extraction for JavaScript/TypeScript, Python, C/C++, Java, and Go; `src/core/graph` builds dependency graphs with cycle detection, blast radius, and graph metrics; `src/core/git-miner` mines commit history for churn, hotspots, temporal coupling, and bus factor; `src/cli/analysis` runs the full discovery/profile/complexity/parser/graph/history pipeline; `src/cli/server` implements the local HTTP server with a versioned JSON API and safety-guarded static serving. Git mining and the web visualizer are implemented; Git time-travel, diff impact, and static export are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes; `src/core/parser` implements multi-language import and symbol extraction for JavaScript/TypeScript, Python, C/C++, Java, and Go; `src/core/graph` builds dependency graphs with cycle detection, blast radius, and graph metrics; `src/core/git-miner` mines commit history for churn, hotspots, temporal coupling, and bus factor; `src/cli/analysis` runs the full discovery/profile/complexity/parser/graph/history pipeline; `src/cli/server` implements the local HTTP server with a versioned JSON API and safety-guarded static serving; `src/web` implements the Canvas-based dependency graph visualizer with force-directed and hierarchical layouts, command palette, node inspector, and fuzzy search. Git time-travel, diff impact, and static export are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -377,11 +377,11 @@ The local server (`src/cli/server`) binds to `127.0.0.1` by default and exposes 
 | --- | --- | --- |
 | `GET /api/v1/health` | Implemented | Liveness and schema version. |
 | `GET /api/v1/analysis` | Implemented | Full `MetricsReport` (the deterministic snapshot). |
-| `GET /api/v1/graph` | Target | Graph payload for the visualizer (Phase 2). |
+| `GET /api/v1/graph` | Implemented | Graph payload for the visualizer (Phase 4). |
 | `GET /api/v1/search?q=` | Target | Ranked file and symbol results (Phase 4). |
 | `GET /api/v1/time-travel?commit=` | Target | Snapshot-scoped analysis (Phase 5). |
 | `GET /api/v1/diff?base=&head=` | Target | E1 diff impact summary (E1). |
-| `GET /` and static assets | Implemented (guarded) | Static visualizer assets with path-traversal, null-byte, and symlink-escape protection. No visualizer UI exists yet; missing assets return 404. |
+| `GET /` and static assets | Implemented (guarded) | Static visualizer assets with path-traversal, null-byte, and symlink-escape protection. Visualizer UI served from `src/web/public`. |
 | `WS /ws` | Target | Optional live updates; degrade to polling when unavailable (Phase 4). |
 
 Static serving is confined to the document root. Null bytes, `..` traversal segments, and symlinks that escape the root are rejected with stable JSON errors before any filesystem read. Absolute document-root paths never appear in error messages.

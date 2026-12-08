@@ -29,6 +29,9 @@ export const EDGE_KIND = Object.freeze({
   DYNAMIC: "dynamic",
 });
 
+/** Graph schema version for API serialization. */
+export const GRAPH_SCHEMA_VERSION = "1.0.0";
+
 /**
  * Build the dependency graph from files and resolved imports.
  *

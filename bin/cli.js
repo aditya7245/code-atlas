@@ -107,6 +107,7 @@ async function runServer(options, identity) {
   return new Promise((resolve) => {
     const server = createHttpServer({
       report: analysis.report,
+      graph: analysis.graph,
     });
 
     server.listen(options.port, options.host, () => {

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CodeAtlas</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <header class="app-header">
+      <div class="header-left">
+        <h1 class="app-title">CodeAtlas</h1>
+        <span class="app-subtitle" id="app-subtitle">Local repository analysis</span>
+      </div>
+      <div class="header-right">
+        <button id="theme-toggle" class="btn btn-icon" aria-label="Toggle theme" title="Toggle theme (T)">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button id="command-palette-trigger" class="btn btn-icon" aria-label="Open command palette" title="Command palette (Ctrl+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+          <kbd class="kbd-shortcut">Ctrl+K</kbd>
+        </button>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <aside class="sidebar" id="sidebar" aria-label="Repository navigation">
+        <nav class="sidebar-nav">
+          <section class="nav-section">
+            <h2 class="nav-section-title">Views</h2>
+            <ul class="nav-list">
+              <li><button class="nav-item active" data-view="graph" aria-current="true">Dependency Graph</button></li>
+              <li><button class="nav-item" data-view="hotspots">Hotspots</button></li>
+              <li><button class="nav-item" data-view="coupling">Temporal Coupling</button></li>
+              <li><button class="nav-item" data-view="bus-factor">Bus Factor</button></li>
+            </ul>
+          </section>
+          <section class="nav-section">
+            <h2 class="nav-section-title">Repository</h2>
+            <div id="repo-info" class="repo-info" aria-live="polite"></div>
+          </section>
+        </nav>
+      </aside>
+
+      <div class="content-area" id="content-area">
+        <div class="view" id="view-graph" data-view="graph" role="region" aria-label="Dependency graph">
+          <div class="graph-container">
+            <canvas id="graph-canvas" aria-label="Dependency graph visualization. Use keyboard navigation or inspector for details."></canvas>
+            <div class="graph-overlay" id="graph-overlay"></div>
+          </div>
+          <div class="graph-controls" role="group" aria-label="Graph controls">
+            <button class="btn btn-sm" id="zoom-in" aria-label="Zoom in">+</button>
+            <button class="btn btn-sm" id="zoom-out" aria-label="Zoom out">−</button>
+            <button class="btn btn-sm" id="fit-view" aria-label="Fit to view">⤢</button>
+            <button class="btn btn-sm" id="reset-view" aria-label="Reset view">⟲</button>
+            <div class="control-divider" aria-hidden="true"></div>
+            <label class="control-label">
+              Layout
+              <select id="layout-select" aria-label="Layout algorithm">
+                <option value="force">Force-directed</option>
+                <option value="hierarchical">Hierarchical</option>
+              </select>
+            </label>
+            <div class="control-divider" aria-hidden="true"></div>
+            <label class="control-label">
+              <input type="checkbox" id="show-labels" checked> Labels
+            </label>
+            <label class="control-label">
+              <input type="checkbox" id="show-minimap"> Minimap
+            </label>
+          </div>
+        </div>
+
+        <div class="view hidden" id="view-hotspots" data-view="hotspots" role="region" aria-label="Hotspots">
+          <div class="table-container" id="hotspots-table"></div>
+        </div>
+
+        <div class="view hidden" id="view-coupling" data-view="coupling" role="region" aria-label="Temporal coupling">
+          <div class="table-container" id="coupling-table"></div>
+        </div>
+
+        <div class="view hidden" id="view-bus-factor" data-view="bus-factor" role="region" aria-label="Bus factor">
+          <div class="table-container" id="bus-factor-table"></div>
+        </div>
+      </div>
+
+      <aside class="inspector" id="inspector" aria-label="Node inspector" role="complementary">
+        <div class="inspector-header">
+          <h2 class="inspector-title">Inspector</h2>
+          <button class="btn btn-icon btn-sm" id="inspector-close" aria-label="Close inspector">×</button>
+        </div>
+        <div class="inspector-content" id="inspector-content">
+          <p class="inspector-placeholder">Select a node in the graph to view details.</p>
+        </div>
+      </aside>
+    </main>
+
+    <div class="status-bar" id="status-bar" role="status" aria-live="polite">
+      <span class="status-item" id="status-connection">Connecting…</span>
+      <span class="status-divider" aria-hidden="true">|</span>
+      <span class="status-item" id="status-nodes">0 nodes</span>
+      <span class="status-divider" aria-hidden="true">|</span>
+      <span class="status-item" id="status-edges">0 edges</span>
+    </div>
+  </div>
+
+  <div class="command-palette hidden" id="command-palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <div class="command-palette-backdrop" id="command-palette-backdrop"></div>
+    <div class="command-palette-window">
+      <div class="command-palette-header">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input type="search" id="command-palette-input" placeholder="Search files, symbols, commands…" autocomplete="off" spellcheck="false" aria-label="Search">
+        <kbd class="kbd-shortcut">Esc</kbd>
+      </div>
+      <ul class="command-palette-results" id="command-palette-results" role="listbox"></ul>
+      <div class="command-palette-footer" id="command-palette-footer"></div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="../src/app.js"></script>
+</body>
+</html>

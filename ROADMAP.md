@@ -23,7 +23,7 @@ Every phase and extension must pass all six gates before its milestone commit:
 3. Documentation gate: `docs/ARCHITECTURE.md` and `docs/DECISIONS.md` reflect the change.
 4. Performance gate: any performance claim has a reproducible benchmark and a recorded environment.
 5. Cost gate: no runtime dependency, paid service, telemetry, or network requirement is introduced.
-6. Explainability gate: the maintainer can explain the data structures, algorithms, edge cases, failure modes, and trade-offs without hand-waving.
+6. Explainability gate: the maintainer can explain the data structures, algorithms, edge cases, failure modes, and rejected alternatives without hand-waving.
 
 ## Phase 1 - CLI Runner, Repository Scanner, Profiler, Local Server
 
@@ -91,15 +91,15 @@ Exit criteria: hotspot, coupling, and bus-factor outputs match hand-computed fix
 
 Goal: render the analysis at interactive frame rates with a keyboard-first visualizer.
 
-- [ ] Define the frontend API client and loading/error/empty states using only local endpoints.
-- [ ] Implement design tokens, dark/light themes, 1px borders, and tabular numeric typography.
-- [ ] Implement Canvas rendering with viewport culling and high-DPI support.
-- [ ] Implement force-directed layout with deterministic seeding and stable iteration.
-- [ ] Implement hierarchical layout for module/package views.
-- [ ] Add zoom, pan, fit-to-view, minimap, and keyboard navigation.
-- [ ] Implement the node inspector drawer with real metrics, provenance, and related files.
-- [ ] Implement `Ctrl+K` / `Cmd+K` fuzzy search over files and symbols with keyboard selection.
-- [ ] Add accessible labels, focus management, and reduced-motion behavior.
+- [x] Define the frontend API client and loading/error/empty states using only local endpoints.
+- [x] Implement design tokens, dark/light themes, 1px borders, and tabular numeric typography.
+- [x] Implement Canvas rendering with viewport culling and high-DPI support.
+- [x] Implement force-directed layout with deterministic seeding and stable iteration.
+- [x] Implement hierarchical layout for module/package views.
+- [x] Add zoom, pan, fit-to-view, minimap, and keyboard navigation.
+- [x] Implement the node inspector drawer with real metrics, provenance, and related files.
+- [x] Implement `Ctrl+K` / `Cmd+K` fuzzy search over files and symbols with keyboard selection.
+- [x] Add accessible labels, focus management, and reduced-motion behavior.
 - [ ] Add graph interaction tests for layout determinism, search ranking, and selection state.
 - [ ] Manually verify 60 fps interaction on a large fixture repository.
 - [ ] Milestone: `feat: interactive graph visualizer and command palette`.

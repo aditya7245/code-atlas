@@ -6,7 +6,7 @@
  * with path-traversal, null-byte, and symlink-escape protections. It is a
  * single-user developer tool, not a multi-tenant service.
  *
- * The server accepts a pre-computed `MetricsReport` so the analysis runs
+ * The server accepts a pre-computed `MetricsReport` and `DependencyGraph` so the analysis runs
  * once and every request is served from the deterministic snapshot. This
  * keeps the HTTP layer free of analysis concerns and keeps output
  * byte-identical across requests.
@@ -23,25 +23,34 @@ import {
 } from "./static.js";
 
 /** Default document root for static assets, relative to this file. */
-export const DEFAULT_STATIC_ROOT = new URL("../web/public", import.meta.url)
-  .pathname;
+function resolveStaticRoot() {
+  const url = new URL("../../web/public", import.meta.url);
+  let path = url.pathname;
+  // On Windows, URL.pathname includes a leading slash before the drive letter.
+  if (process.platform === "win32" && path.startsWith("/")) {
+    path = path.slice(1);
+  }
+  return path;
+}
+export const DEFAULT_STATIC_ROOT = resolveStaticRoot();
 
 /**
  * Create the HTTP server.
  *
  * @param {object} options
  * @param {object} options.report deterministic MetricsReport to serve
+ * @param {object} options.graph deterministic DependencyGraph to serve
  * @param {string} [options.staticRoot] directory of static assets
  * @returns {import("node:http").Server}
  */
-export function createServer({ report, staticRoot = DEFAULT_STATIC_ROOT } = {}) {
+export function createServer({ report, graph, staticRoot = DEFAULT_STATIC_ROOT } = {}) {
   return createHttpServer(async (request, response) => {
     const url = new URL(request.url, `http://${request.headers.host ?? "127.0.0.1"}`);
     const pathname = url.pathname;
 
     // JSON API routes take precedence.
     if (pathname.startsWith("/api/")) {
-      const responseBody = handleApi(request.method, pathname, report);
+      const responseBody = handleApi(request.method, pathname, report, graph);
       response.writeHead(responseBody.status, responseBody.headers);
       response.end(responseBody.body);
       return;
