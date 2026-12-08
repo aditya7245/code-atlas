@@ -703,6 +703,182 @@ function buildGraphMetrics(input, diagnostics) {
   ];
 }
 
+function buildHistoryMetrics(input, diagnostics) {
+  const { commits, churn, hotspots, coupling, busFactor, contributors } = input;
+  const commitCount = commits?.length ?? 0;
+  const fileChurnCount = churn?.file?.length ?? 0;
+  const dirChurnCount = churn?.directory?.length ?? 0;
+  const hotspotCount = hotspots?.length ?? 0;
+  const couplingCount = coupling?.length ?? 0;
+  const busFactorCount = busFactor?.length ?? 0;
+  const contributorCount = contributors?.length ?? 0;
+
+  // Bug-fix commit stats
+  const bugFixCommits = commits?.filter((c) => c.isBugFix).length ?? 0;
+  const mergeCommits = commits?.filter((c) => c.isMerge).length ?? 0;
+
+  // Churn totals
+  const totalInsertions = churn?.file?.reduce((sum, fc) => sum + (fc.insertions ?? 0), 0) ?? 0;
+  const totalDeletions = churn?.file?.reduce((sum, fc) => sum + (fc.deletions ?? 0), 0) ?? 0;
+  const totalChurn = totalInsertions + totalDeletions;
+
+  // Top hotspot
+  const topHotspot = hotspots?.[0];
+
+  // Top coupling pair
+  const topCoupling = coupling?.[0];
+
+  // Lowest bus factor (highest risk)
+  const lowestBusFactor = busFactor?.[0];
+
+  return [
+    metric(
+      "history.commits.total",
+      "total commits",
+      commitCount,
+      "commits",
+      "history",
+      "commits in the selected time window",
+    ),
+    metric(
+      "history.commits.bugFix",
+      "bug-fix commits",
+      bugFixCommits,
+      "commits",
+      "history",
+      "commits classified as bug fixes by keyword matching",
+    ),
+    metric(
+      "history.commits.merge",
+      "merge commits",
+      mergeCommits,
+      "commits",
+      "history",
+      "merge commits (excluded by default from history analysis)",
+    ),
+    metric(
+      "history.churn.files",
+      "files with churn",
+      fileChurnCount,
+      "files",
+      "history",
+      "distinct files that changed in the window",
+    ),
+    metric(
+      "history.churn.directories",
+      "directories with churn",
+      dirChurnCount,
+      "directories",
+      "history",
+      "distinct directories that changed in the window",
+    ),
+    metric(
+      "history.churn.insertions",
+      "total insertions",
+      totalInsertions,
+      "lines",
+      "history",
+      "lines inserted across all commits",
+    ),
+    metric(
+      "history.churn.deletions",
+      "total deletions",
+      totalDeletions,
+      "lines",
+      "history",
+      "lines deleted across all commits",
+    ),
+    metric(
+      "history.churn.total",
+      "total churn",
+      totalChurn,
+      "lines",
+      "history",
+      "insertions plus deletions across all commits",
+    ),
+    metric(
+      "history.hotspots.count",
+      "hotspot count",
+      hotspotCount,
+      "hotspots",
+      "history",
+      "files and directories with a computed hotspot score",
+    ),
+    metric(
+      "history.hotspots.topScore",
+      "top hotspot score",
+      topHotspot?.score ?? null,
+      "score",
+      "history",
+      "highest hotspot score in the window",
+    ),
+    metric(
+      "history.hotspots.topPath",
+      "top hotspot path",
+      topHotspot?.path ?? null,
+      "path",
+      "history",
+      "path of the highest-scoring hotspot",
+    ),
+    metric(
+      "history.coupling.pairs",
+      "coupling pairs",
+      couplingCount,
+      "pairs",
+      "history",
+      "file pairs exceeding the support and confidence thresholds",
+    ),
+    metric(
+      "history.coupling.topSupport",
+      "top coupling support",
+      topCoupling?.support ?? null,
+      "commits",
+      "history",
+      "co-change count of the strongest coupling pair",
+    ),
+    metric(
+      "history.coupling.topConfidence",
+      "top coupling confidence",
+      topCoupling?.confidence ?? null,
+      "ratio",
+      "history",
+      "confidence ratio of the strongest coupling pair",
+    ),
+    metric(
+      "history.busFactor.count",
+      "bus factor records",
+      busFactorCount,
+      "records",
+      "history",
+      "scopes (file, directory, module) with a computed bus factor",
+    ),
+    metric(
+      "history.busFactor.lowestFactor",
+      "lowest bus factor",
+      lowestBusFactor?.factor ?? null,
+      "contributors",
+      "history",
+      "minimum number of contributors covering the threshold (lower = higher risk)",
+    ),
+    metric(
+      "history.busFactor.lowestScope",
+      "lowest bus factor scope",
+      lowestBusFactor?.scope?.type + ":" + lowestBusFactor?.scope?.path ?? null,
+      "scope",
+      "history",
+      "scope type and path with the lowest bus factor",
+    ),
+    metric(
+      "history.contributors.total",
+      "total contributors",
+      contributorCount,
+      "contributors",
+      "history",
+      "distinct authors in the selected window",
+    ),
+  ];
+}
+
 function buildAggregateMetrics(input, diagnostics) {
   const { profile, complexity } = input;
   const total = (profile?.counters.total ?? 0);
@@ -946,6 +1122,34 @@ export function aggregateMetrics(options = {}) {
         METRIC_DIAGNOSTIC_CODES.MISSING_SECTION,
         "warning",
         "graph input was not provided; graph metrics are unavailable",
+      ),
+    );
+  }
+
+  // History section.
+  if (options.history !== undefined) {
+    const sectionMetrics = buildHistoryMetrics(options.history, diagnostics);
+    applyRanks(sectionMetrics);
+    sections.history = sectionMetrics;
+    allMetrics.push(...sectionMetrics);
+  } else {
+    const unavailable = [
+      metric(
+        "history.available",
+        "history metrics available",
+        null,
+        "boolean",
+        "metrics",
+        "history input was not provided; metrics are unavailable, not zero",
+      ),
+    ];
+    sections.history = unavailable;
+    allMetrics.push(...unavailable);
+    diagnostics.push(
+      diagnostic(
+        METRIC_DIAGNOSTIC_CODES.MISSING_SECTION,
+        "warning",
+        "history input was not provided; history metrics are unavailable",
       ),
     );
   }

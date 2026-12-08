@@ -1,7 +1,7 @@
 # CodeAtlas Architecture
 
 Status: design contract for the CodeAtlas flagship program.
-Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes; `src/cli/analysis` runs the discovery/profile/complexity/metrics pipeline; `src/cli/server` implements the local HTTP server with a versioned JSON API and safety-guarded static serving. Parsing, graph analysis, Git mining, and the web visualizer are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
+Current implementation: `bin/cli.js` and `src/cli/arguments.js` parse command-line arguments; `src/core/scanner` implements repository discovery, direct Git metadata reading, a gitignore subset, binary/oversized/secret classification, deterministic counters, a deterministic file tree with directory aggregates, and deterministic LOC profiling with content hashes; `src/core/parser` implements multi-language import and symbol extraction for JavaScript/TypeScript, Python, C/C++, Java, and Go; `src/core/graph` builds dependency graphs with cycle detection, blast radius, and graph metrics; `src/core/git-miner` mines commit history for churn, hotspots, temporal coupling, and bus factor; `src/cli/analysis` runs the full discovery/profile/complexity/parser/graph/history pipeline; `src/cli/server` implements the local HTTP server with a versioned JSON API and safety-guarded static serving. Git mining and the web visualizer are implemented; Git time-travel, diff impact, and static export are not implemented yet. Sections marked **Target** describe the contract that implementation must satisfy. Do not cite this document as evidence that a capability exists.
 
 This document is organized by end-to-end data flow, modules, data models, algorithms, invariants, and failure modes. It is not a changelog. Phase history lives in `ROADMAP.md`; design rationale lives in `docs/DECISIONS.md`; Git history records what changed and when.
 
@@ -327,7 +327,7 @@ Invariants: every edge endpoint exists as a node; `resolved` is true exactly whe
 
 ### 5.9 `MetricsReport` and `AnalysisResult`
 
-`MetricsReport` is implemented in `src/core/metrics` for scanner, LOC profiler, and complexity profiler inputs; parser, graph, and history sections are reserved for Phases 2 and 3 and emit explicit unavailable metrics when their input is absent.
+`MetricsReport` is implemented in `src/core/metrics` for scanner, LOC profiler, and complexity profiler inputs; parser, graph, and history sections are reserved for Phases 2-3 and emit explicit unavailable metrics when their input is absent.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -768,15 +768,67 @@ Edge cases and failure modes:
 
 Trade-offs: Git is the source of truth for history, but its output formats vary across versions. The adapter pins the format and parses defensively. Heuristic bug-fix classification is intentionally simple and configurable; it is a signal, not a verdict, and confidence is reported.
 
+#### 6.4.1 Git log parsing
+
+The `parseGitLog` function in `src/core/git-miner/parser.js` parses `git log --numstat -z --pretty=format:...` output. The format uses NUL (`\0`) delimiters between fields and double-NUL between commits, making it safe for paths containing special characters. Each commit block contains: hash, author name, author email, author timestamp, committer timestamp, subject, followed by zero or more numstat triples (insertions, deletions, path).
+
+Parsing is defensive: malformed blocks, invalid hashes, invalid timestamps, and incomplete numstat lines are reported as diagnostics rather than causing crashes. Commits are sorted by author timestamp (oldest first), then by hash for tie-breaking.
+
+#### 6.4.2 Churn computation
+
+`computeChurn` in `src/core/git-miner/churn.js` aggregates insertions, deletions, and commit counts per file. `churn = insertions + deletions`. Results are sorted by churn descending, then commits descending, then path ascending. Directory-level churn is computed by `aggregateChurnByDirectory`, summing file churn into parent directories.
+
+#### 6.4.3 Bug-fix keyword scoring
+
+`scoreBugFix` in `src/core/git-miner/bug-fix.js` matches commit subjects against a documented keyword set (`BUG_FIX_KEYWORDS`) using case-insensitive word-boundary matching. Keywords include: `fix`, `fixes`, `fixed`, `bug`, `bugs`, `defect`, `patch`, `hotfix`, `repair`, `resolve`, `regression`, `crash`, `leak`, `race`, `deadlock`, `overflow`, `segfault`, `exception`, `error`, `typo`, `off-by-one`, `null pointer`, and others. The keyword set is configurable and documented. Custom keyword sets can be provided. Matches are whole-word only to avoid false positives like "fixing" or "buggy".
+
+#### 6.4.4 Hotspot scoring
+
+`computeHotspots` in `src/core/git-miner/hotspots.js` computes a hotspot score for files and directories.
+
+**Formula (v1.0.0):**
+```
+score = 0.5 * normalizedChurn + 0.3 * normalizedBugFixes + 0.2 * normalizedRecency
+```
+Where:
+- `normalizedChurn = churn / maxChurn` (0 to 1)
+- `normalizedBugFixes = bugFixCommits / maxBugFixCommits` (0 to 1)
+- `normalizedRecency = 1 - (daysSinceLastChange / maxDaysInWindow)` (0 to 1, more recent = higher)
+
+Weights: churn=0.5, bugFix=0.3, recency=0.2.
+
+Confidence labels based on commit count:
+- "high": >= 20 commits
+- "medium": 5-19 commits
+- "low": < 5 commits
+
+Results are sorted by score descending, then commits descending, then churn descending, then path ascending. Competition ranks are assigned.
+
+#### 6.4.5 Temporal coupling
+
+`computeTemporalCoupling` in `src/core/git-miner/coupling.js` builds co-change pairs from commits. For each commit, all pairs of changed files are considered. Support = number of commits where both files changed. Confidence = support / max(commits touching A, commits touching B).
+
+Default thresholds: `minSupport = 3`, `minConfidence = 0.3`. These are configurable.
+
+Pairs are canonicalized (lexicographically smaller path first) and sorted by support descending, then confidence descending, then lexicographically. Competition ranks assigned.
+
+#### 6.4.6 Bus factor
+
+`computeBusFactor` in `src/core/git-miner/bus-factor.js` computes the minimum number of contributors needed to reach a concentration threshold (default 0.8) per file, directory, and module (top-level directory).
+
+Contributors are sorted by commits descending. The bus factor is the smallest `k` such that the top `k` contributors cover >= threshold of commits. Results are sorted by factor ascending (lower = higher risk), then scope type (file > directory > module), then path. Competition ranks assigned.
+
+Global contributor list is also returned, sorted by commits descending.
+
 ### 6.5 Metrics
 
 Purpose: combine module outputs into a single labeled, sourced, normalized report.
 
-Status: implemented for scanner, LOC profiler, and complexity profiler inputs in `src/core/metrics`. Parser, graph, and history sections are reserved for Phases 2-3 and emit explicit unavailable metrics until their inputs exist.
+Status: implemented for scanner, LOC profiler, complexity profiler, parser, graph, and history inputs in `src/core/metrics`.
 
 Algorithm:
 
-1. Collect inputs from discovery counters/languages, the LOC profiler, and the complexity profiler (parser, graph, and history are placeholders until their phases land).
+1. Collect inputs from discovery counters/languages, the LOC profiler, the complexity profiler, parser, graph, and history.
 2. Build one metric per counted quantity with a dotted id (`<section>.<group>.<name>`, e.g. `scanner.files.included`, `aggregate.lines.sourcePercent`), a label, a unit, the producing stage as source, and an explanation.
 3. Normalize derived values with fixed-precision rounding (`roundValue`) before serialization.
 4. Order sections by a fixed canonical list (scanner, profile, complexity, parser, graph, history, aggregate) and sort metrics with `compareMetrics`: id, then label, then source, then value — a total order independent of input order.
@@ -817,6 +869,13 @@ Static serving safety:
 - The resolved absolute path is containment-checked against the document root; escapes are rejected (`PATH_TRAVERSAL`, 400).
 - The final component is checked with `lstat`; symlinks are never followed, and symlinks escaping the root are rejected (`SYMBOLIC_LINK_ESCAPE`, 400).
 - Missing files and non-file targets return `API_NOT_FOUND` (404).
+- Error messages never contain the absolute document root or repository paths.
+
+Error shape: `{ "error": { "code", "message", "apiVersion" } }` with stable codes. No absolute paths or repository contents leak in responses.
+
+Complexity: each request is `O(1)` for API routes (served from the in-memory snapshot) and `O(R)` for static path normalization plus a single `lstat` for static assets, where `R` is request-path length.
+
+Failure modes and degradation:
 - Error messages never contain the absolute document root or repository paths.
 
 Error shape: `{ "error": { "code", "message", "apiVersion" } }` with stable codes. No absolute paths or repository contents leak in responses.

@@ -38,6 +38,14 @@ Purpose: record the context, decision, alternatives, and consequences behind non
 | ADR-0021 | Committed deterministic fixture repositories | Accepted |
 | ADR-0022 | Lexical parser with comment/string masking for JavaScript/TypeScript | Accepted |
 | ADR-0023 | Lexical parser with comment/string masking for Python | Accepted |
+| ADR-0024 | Lexical parser with comment/string masking for C/C++ | Accepted |
+| ADR-0025 | Lexical parser with comment/string masking for Java | Accepted |
+| ADR-0026 | Lexical parser with comment/string masking for Go | Accepted |
+| ADR-0027 | Git history mining via `git log --numstat` | Accepted |
+| ADR-0028 | Bug-fix classification via keyword matching | Accepted |
+| ADR-0029 | Hotspot scoring formula (churn, bug-fix, recency) | Accepted |
+| ADR-0030 | Temporal coupling via co-change support and confidence | Accepted |
+| ADR-0031 | Bus factor via contributor concentration threshold | Accepted |
 
 ## ADR-0001: Zero runtime dependencies; Node.js built-ins only
 
@@ -672,3 +680,107 @@ Alternatives considered:
 Consequences: zero runtime dependencies maintained; parser is fast (~1-2 ms per file); output is byte-identical across runs; limitations are explicit in `docs/ARCHITECTURE.md` section 6.2.5. Follows the same adapter interface as other languages for consistency.
 
 Verification: 100+ unit tests covering imports (single, block, aliases, blank identifier, relative), symbols (functions, methods, structs, interfaces, type aliases, named types, variables, constants, iota), masking (comments, strings, raw strings, runes), export detection, edge cases, line number accuracy, and determinism; integration tests via `parseRepository`; all tests pass deterministically.
+
+## ADR-0027: Git history mining via `git log --numstat`
+
+Status: Accepted.
+
+Context: Phase 3 requires mining commit history for churn, hotspots, temporal coupling, and bus factor. The project has zero runtime dependencies (ADR-0001), so a Node.js Git library (e.g., `isomorphic-git`) would add a dependency. Shelling out to the local `git` command is the only zero-dependency option, but Git's output formats vary across versions and locales.
+
+Decision: invoke `git log --numstat -z --pretty=format:...` with a fixed format string and NUL delimiters. The format includes: hash, author name, author email, author timestamp, committer timestamp, subject, followed by numstat triples (insertions, deletions, path). Use `-z` (NUL-delimited) for safe parsing of paths with special characters. Use `--no-merges` by default (configurable). Pin the format string to avoid version-dependent output. Parse the output defensively in `src/core/git-miner/parser.js`, reporting malformed blocks as diagnostics rather than crashing.
+
+The `mineHistory` function in `src/core/git-miner/miner.js` orchestrates the pipeline: validate the repository, run the git command, parse commits, score bug-fix commits, compute churn, hotspots, coupling, and bus factor. If Git is unavailable or the repository is invalid, emit a diagnostic and return an empty history model so core analysis remains usable.
+
+Alternatives considered:
+
+- `isomorphic-git` or similar Node.js Git library. Rejected: adds runtime dependency; native code paths; version management.
+- `nodegit` with native bindings. Rejected: native dependency; platform-specific builds; complex API.
+- Shelling out to `git log` with default format. Rejected: output varies by Git version, locale, and user config; not deterministic.
+- Parsing `.git/objects` directly. Rejected: extremely complex; re-implements Git internals; fragile across versions.
+- No history mining. Rejected: churn, hotspots, coupling, and bus factor are core features.
+
+Consequences: zero runtime dependencies maintained; Git is required on the host system (documented prerequisite); output is byte-identical for the same repository state; parsing is defensive and reports problems as diagnostics. The `git` command is invoked with explicit arguments and environment isolation (`GIT_AUTHOR_DATE` not used, `LC_ALL=C` not needed because format is fixed). Error messages never contain absolute paths.
+
+Verification: unit tests for log parsing, numstat parsing, churn aggregation, keyword scoring, hotspot formula, coupling thresholds, bus-factor math; deterministic fixture repositories with fixed authors/timestamps/messages; integration test against `git-metadata` fixture; all tests pass deterministically.
+
+## ADR-0028: Bug-fix classification via keyword matching
+
+Status: Accepted.
+
+Context: Phase 3 hotspot scoring needs to weight bug-fix commits. True bug-fix detection requires semantic analysis (e.g., linking to issue trackers, analyzing diffs), which is out of scope for a zero-dependency tool. A heuristic is needed.
+
+Decision: classify commits as bug fixes using a documented, configurable keyword set (`BUG_FIX_KEYWORDS` in `src/core/git-miner/bug-fix.js`). Matching is case-insensitive, whole-word (word-boundary), and covers common patterns: `fix`, `fixes`, `fixed`, `bug`, `bugs`, `defect`, `patch`, `hotfix`, `repair`, `resolve`, `regression`, `crash`, `leak`, `race`, `deadlock`, `overflow`, `segfault`, `exception`, `error`, `typo`, `off-by-one`, `null pointer`, and others. The keyword set is explicit and documented; users can override it. A commit is a bug fix if any keyword matches. This is a signal, not a verdict — confidence is reported alongside the score.
+
+Alternatives considered:
+
+- Full semantic analysis (issue linking, diff analysis). Rejected: out of scope; requires external services or complex heuristics.
+- Machine learning classifier. Rejected: adds runtime dependency; non-deterministic; training data not available.
+- No bug-fix weighting. Rejected: hotspot score would miss the bug-fix signal which is a strong predictor of future defects.
+- Fixed keyword set only. Rejected: projects have different conventions; configurability is low-cost.
+
+Consequences: false positives (e.g., "fixing" doesn't match "fix" due to word boundary; "buggy" doesn't match "bug") and false negatives (unconventional keywords). The heuristic is intentionally simple and documented. The keyword set is versioned and can be extended.
+
+Verification: unit tests for keyword matching (case insensitivity, word boundaries, partial word exclusion, multi-word keywords, custom keyword sets); integration tests with fixture repositories containing known bug-fix commits; deterministic output across runs.
+
+## ADR-0029: Hotspot scoring formula (churn, bug-fix, recency)
+
+Status: Accepted.
+
+Context: Phase 3 needs a single hotspot score to rank files and directories by risk. The score must combine multiple signals, be normalized to [0, 1], and have a documented, versioned formula.
+
+Decision: compute `score = 0.5 * normalizedChurn + 0.3 * normalizedBugFixes + 0.2 * normalizedRecency`.
+
+- `normalizedChurn = churn / maxChurn` (churn = insertions + deletions)
+- `normalizedBugFixes = bugFixCommits / maxBugFixCommits`
+- `normalizedRecency = 1 - (daysSinceLastChange / maxDaysInWindow)`
+
+Weights (churn=0.5, bugFix=0.3, recency=0.2) make churn the dominant factor while still surfacing recent bug-fix clusters. Confidence labels ("high"/"medium"/"low") are derived from commit count thresholds (>=20, 5-19, <5). Competition ranks assigned with deterministic tie-breaking (score desc, commits desc, churn desc, path asc). Formula version "1.0.0" emitted with every result.
+
+Alternatives considered:
+
+- Pure churn ranking. Rejected: ignores bug-fix signal and recency; high-churn stable files rank above recently buggy files.
+- Cyclomatic complexity weighting. Rejected: complexity proxy is per-file and doesn't capture change dynamics; already available as separate metric.
+- ML-based scoring. Rejected: non-deterministic; requires training data; adds dependency.
+- No normalization (raw sum). Rejected: components have different scales; weights would be arbitrary and non-comparable.
+
+Consequences: the formula is a heuristic; weights are arbitrary but documented and versioned. A file with high churn but no recent changes may score lower than a recently buggy file. Confidence labels are coarse. The formula is explicit so consumers can recompute with different weights.
+
+Verification: formula unit tests (normalization, weight application, edge cases); ranking tests (competition ranks, tie-breaking); fixture-based integration tests with hand-computed expected scores; deterministic output across runs.
+
+## ADR-0030: Temporal coupling via co-change support and confidence
+
+Status: Accepted.
+
+Context: Phase 3 needs to identify files that change together. The measure must be symmetric, bounded, and deterministic.
+
+Decision: for each commit, generate all pairs of changed files. `support = count of commits where both A and B changed`. `confidence = support / max(commitsTouchingA, commitsTouchingB)`. This is the standard co-change confidence metric. Default thresholds: `minSupport = 3`, `minConfidence = 0.3` (configurable). Pairs are canonicalized (lexicographically smaller path first) and sorted by support desc, confidence desc, then lexicographically. Competition ranks assigned.
+
+Alternatives considered:
+
+- Jaccard index (support / union). Rejected: less intuitive; doesn't distinguish "A always with B" from "A and B sometimes together".
+- Lift (confidence / expected). Rejected: requires estimating independence; more complex.
+- Correlation coefficient. Rejected: assumes linear relationship; commit data is binary (changed/not).
+- No coupling analysis. Rejected: temporal coupling is a core architectural insight.
+
+Consequences: confidence is asymmetric in interpretation (A->B vs B->A) but computed symmetrically. Low-support pairs are filtered out. Thresholds are documented and configurable. The pair list can be large for active repositories; memory is `O(P)`.
+
+Verification: unit tests (support/confidence calculation, threshold filtering, canonicalization, sorting, ranking); integration tests with fixture repositories exhibiting known coupling patterns; deterministic output across runs.
+
+## ADR-0031: Bus factor via contributor concentration threshold
+
+Status: Accepted.
+
+Context: Phase 3 needs to quantify contributor concentration risk. The bus factor is the minimum number of contributors covering a threshold (default 80%) of commits.
+
+Decision: for each scope (file, directory, module), sort contributors by commits descending. The bus factor is the smallest `k` such that the top `k` contributors' combined share >= threshold. Threshold default 0.8, configurable. Contributors are sorted by commits desc, then name, then email. Scopes: file, directory (parent path), module (top-level directory or "(root)"). Results sorted by factor asc (lower = higher risk), then scope type order (file > directory > module), then path. Competition ranks assigned. Global contributor list also returned.
+
+Alternatives considered:
+
+- Fixed number of top contributors (e.g., top 3). Rejected: doesn't adapt to team size or distribution; a project with 100 equal contributors has bus factor 100, not 3.
+- Inverse Herfindahl-Hirschman index. Rejected: less intuitive; no clear "number of people" interpretation.
+- Bus factor per file only. Rejected: directory and module scopes are needed for architectural risk assessment.
+- No bus factor. Rejected: contributor concentration is a key risk signal.
+
+Consequences: the threshold is arbitrary but documented. A project with many tiny contributors may have high bus factors everywhere. Directory/module factors aggregate file-level data, which may double-count commits from the same author; this is documented as a limitation. The algorithm is O(F log F) per scope for sorting.
+
+Verification: unit tests (factor calculation, threshold behavior, scope aggregation, ranking); integration tests with fixture repositories with known contributor distributions; deterministic output across runs.

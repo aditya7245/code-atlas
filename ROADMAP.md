@@ -64,7 +64,7 @@ Goal: extract imports and symbols from JavaScript/TypeScript, Python, C/C++, Jav
 - [x] Create per-language fixtures, including valid files, malformed files, and circular dependency cases.
 - [x] Add deterministic tests for every adapter, resolver, cycle detector, and blast-radius query.
 - [x] Ensure parser failures are reported per file without aborting the whole analysis.
-- [ ] Milestone: `feat: multi-language dependency graph and cycle analysis`.
+- [x] Milestone: `feat: multi-language dependency graph and cycle analysis`.
 
 Exit criteria: all five language adapters parse committed fixtures; cycles and blast radius are reproducible; unresolved imports are explicit; tests pass.
 
@@ -72,18 +72,18 @@ Exit criteria: all five language adapters parse committed fixtures; cycles and b
 
 Goal: mine commit history into churn, bug-fix hotspots, temporal coupling, and contributor bus factor.
 
-- [ ] Implement a Git log adapter using local Git commands or a deterministic fixture reader.
-- [ ] Extract commit metadata: hash, author, timestamp, subject, changed files, insertions, and deletions.
-- [ ] Compute per-file and per-directory churn with configurable time windows.
-- [ ] Implement bug-fix keyword scoring with a documented, configurable keyword set and case rules.
-- [ ] Define and document the hotspot score formula, normalization, and confidence limits.
-- [ ] Build the temporal coupling matrix from co-changed files with support and confidence thresholds.
-- [ ] Implement contributor analysis and bus-factor calculation per file, directory, and module.
-- [ ] Add deterministic ranking and tie-breaking for hotspots, coupling pairs, and contributors.
-- [ ] Create a fixture repository with fixed authors, fixed timestamps, fixed messages, and known churn.
-- [ ] Add tests for keyword matching, churn aggregation, coupling thresholds, and bus-factor math.
-- [ ] Verify that mining never mutates the target repository.
-- [ ] Milestone: `feat: git history mining, hotspots, and temporal coupling`.
+- [x] Implement a Git log adapter using local Git commands or a deterministic fixture reader.
+- [x] Extract commit metadata: hash, author, timestamp, subject, changed files, insertions, and deletions.
+- [x] Compute per-file and per-directory churn with configurable time windows.
+- [x] Implement bug-fix keyword scoring with a documented, configurable keyword set and case rules.
+- [x] Define and document the hotspot score formula, normalization, and confidence limits.
+- [x] Build the temporal coupling matrix from co-changed files with support and confidence thresholds.
+- [x] Implement contributor analysis and bus-factor calculation per file, directory, and module.
+- [x] Add deterministic ranking and tie-breaking for hotspots, coupling pairs, and contributors.
+- [x] Create a fixture repository with fixed authors, fixed timestamps, fixed messages, and known churn.
+- [x] Add tests for keyword matching, churn aggregation, coupling thresholds, and bus-factor math.
+- [x] Verify that mining never mutates the target repository.
+- [x] Milestone: `feat: git history mining, hotspots, and temporal coupling`.
 
 Exit criteria: hotspot, coupling, and bus-factor outputs match hand-computed fixture expectations; no wall-clock dependence; tests pass.
 
