@@ -51,6 +51,10 @@ export function normalizeStaticPath(urlPath) {
 
   // Strip the query string and fragment before resolving.
   const path = urlPath.split("?")[0].split("#")[0];
+  // Check for URL-encoded null byte (%00) which the URL parser doesn't decode in pathname.
+  if (path.includes("%00")) {
+    return { reject: STATIC_REJECT_REASONS.NULL_BYTE };
+  }
   if (path.length === 0 || path === "/") {
     return { path: "index.html" };
   }

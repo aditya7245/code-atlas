@@ -14,6 +14,7 @@
 
 import { createServer as createHttpServer } from "node:http";
 import { createReadStream } from "node:fs";
+import { resolve } from "node:path";
 import { handleApi, API_ERROR_CODES, API_SCHEMA_VERSION } from "./api.js";
 import {
   normalizeStaticPath,
@@ -22,9 +23,9 @@ import {
   mimeType,
 } from "./static.js";
 
-/** Default document root for static assets, relative to this file. */
+/** Default document root for static assets (src/web contains both public/ and src/). */
 function resolveStaticRoot() {
-  const url = new URL("../../web/public", import.meta.url);
+  const url = new URL("../../web", import.meta.url);
   let path = url.pathname;
   // On Windows, URL.pathname includes a leading slash before the drive letter.
   if (process.platform === "win32" && path.startsWith("/")) {
@@ -56,6 +57,25 @@ export function createServer({ report, graph, staticRoot = DEFAULT_STATIC_ROOT }
       return;
     }
 
+    // Serve index.html for root path.
+    if (pathname === "/" || pathname === "") {
+      const indexPath = resolve(staticRoot, "public/index.html");
+      try {
+        const stats = await import("node:fs/promises").then(m => m.stat(indexPath));
+        if (stats.isFile()) {
+          response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+          createReadStream(indexPath).pipe(response);
+          return;
+        }
+      } catch {
+        // Fall through to 404
+      }
+      const responseBody = jsonError(API_ERROR_CODES.NOT_FOUND, "index.html not found", 404);
+      response.writeHead(responseBody.status, responseBody.headers);
+      response.end(responseBody.body);
+      return;
+    }
+
     // Static file serving with safety guards.
     const normalized = normalizeStaticPath(pathname);
     if (normalized.reject) {
@@ -65,7 +85,13 @@ export function createServer({ report, graph, staticRoot = DEFAULT_STATIC_ROOT }
       return;
     }
 
-    const resolved = await resolveSafePath(staticRoot, normalized.path);
+    // Resolve static file path: try direct, then under public/, then under src/.
+    // This allows /styles.css -> public/styles.css and /src/app.js -> src/app.js
+    let resolved = await resolveSafePath(staticRoot, normalized.path);
+    if (resolved.reject && !normalized.path.startsWith("src/")) {
+      // Try under public/ for non-src paths
+      resolved = await resolveSafePath(staticRoot, `public/${normalized.path}`);
+    }
     if (resolved.reject) {
       const responseBody = jsonError(...staticRejectResponse(resolved.reject));
       response.writeHead(responseBody.status, responseBody.headers);

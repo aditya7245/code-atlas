@@ -6,6 +6,8 @@
  * 2. The /api/v1/analysis endpoint returns a valid MetricsReport
  * 3. The /api/v1/graph endpoint returns a valid GraphResponse with nodes and edges
  * 4. The UI can fetch both endpoints and the graph data structure is correct
+ * 5. All static frontend assets (JS, CSS) are served with correct MIME types
+ * 6. Static asset security (path traversal, null bytes, 404 without path leaks)
  */
 
 import { describe, it, before, after } from "node:test";
@@ -77,6 +79,95 @@ describe("Server + UI Bootstrap Integration", () => {
     const css = await response.text();
     assert.ok(css.includes("--surface-0"), "Should contain design tokens");
     assert.ok(css.includes("--font-mono"), "Should contain mono font token");
+  });
+
+  it("serves src/app.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/app.js`);
+    assert.equal(response.ok, true, "src/app.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+    const js = await response.text();
+    assert.ok(js.includes("initializeApp"), "Should contain app entry point");
+  });
+
+  it("serves src/api/client.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/api/client.js`);
+    assert.equal(response.ok, true, "src/api/client.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+    const js = await response.text();
+    assert.ok(js.includes("ApiClient"), "Should contain ApiClient class");
+  });
+
+  it("serves src/graph/graph-view.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/graph/graph-view.js`);
+    assert.equal(response.ok, true, "src/graph/graph-view.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/inspector/inspector.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/inspector/inspector.js`);
+    assert.equal(response.ok, true, "src/inspector/inspector.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/command-palette.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/command-palette.js`);
+    assert.equal(response.ok, true, "src/command-palette.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/theme/theme.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/theme/theme.js`);
+    assert.equal(response.ok, true, "src/theme/theme.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/utils/escape.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/utils/escape.js`);
+    assert.equal(response.ok, true, "src/utils/escape.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/utils/toast.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/utils/toast.js`);
+    assert.equal(response.ok, true, "src/utils/toast.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/tables.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/tables.js`);
+    assert.equal(response.ok, true, "src/tables.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("serves src/navigation.js with correct MIME type", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/navigation.js`);
+    assert.equal(response.ok, true, "src/navigation.js should return 200 OK");
+    assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("handles path traversal attempts safely (normalized by URL parser)", async () => {
+    // URL parser normalizes /../package.json to /package.json for HTTP URLs
+    // The file doesn't exist, so we get 404 (not a security issue since containment is enforced)
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/../package.json`);
+    assert.equal(response.status, 404);
+    const body = await response.json();
+    assert.equal(body.error.code, "API_NOT_FOUND");
+  });
+
+  it("rejects null byte in static asset path", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/styles.css%00.js`);
+    assert.equal(response.status, 400);
+    const body = await response.json();
+    assert.equal(body.error.code, "INVALID_PATH");
+  });
+
+  it("returns 404 for missing static assets without leaking paths", async () => {
+    const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/nonexistent.js`);
+    assert.equal(response.status, 404);
+    const body = await response.json();
+    assert.equal(body.error.code, "API_NOT_FOUND");
+    assert.ok(!body.error.message.includes("C:\\"), "Should not leak absolute paths");
+    assert.ok(!body.error.message.includes("/home/"), "Should not leak absolute paths");
   });
 
   it("health endpoint returns ok", async () => {
