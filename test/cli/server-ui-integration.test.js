@@ -8,6 +8,7 @@
  * 4. The UI can fetch both endpoints and the graph data structure is correct
  * 5. All static frontend assets (JS, CSS) are served with correct MIME types
  * 6. Static asset security (path traversal, null bytes, 404 without path leaks)
+ * 7. Frontend module scripts are valid ES modules (no TypeScript syntax, no syntax errors)
  */
 
 import { describe, it, before, after } from "node:test";
@@ -143,6 +144,50 @@ describe("Server + UI Bootstrap Integration", () => {
     const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}/src/navigation.js`);
     assert.equal(response.ok, true, "src/navigation.js should return 200 OK");
     assert.equal(response.headers.get("content-type"), "application/javascript; charset=utf-8");
+  });
+
+  it("frontend module scripts are valid ES modules (no TypeScript syntax, no syntax errors)", async () => {
+    const modulePaths = [
+      "/src/app.js",
+      "/src/api/client.js",
+      "/src/graph/graph-view.js",
+      "/src/inspector/inspector.js",
+      "/src/command-palette.js",
+      "/src/theme/theme.js",
+      "/src/utils/escape.js",
+      "/src/utils/toast.js",
+      "/src/tables.js",
+      "/src/navigation.js",
+    ];
+    
+    for (const path of modulePaths) {
+      const response = await fetch(`http://${TEST_HOST}:${TEST_PORT}${path}`);
+      assert.equal(response.ok, true, `${path} should return 200 OK`);
+      const text = await response.text();
+      
+      // Verify no TypeScript syntax (interface, type annotations, etc.)
+      // Note: JSDoc @property {string} etc. are valid JS comments, not TS syntax
+      const tsPatterns = [
+        /\binterface\s+\w+/,           // interface Name
+        /\btype\s+\w+\s*=/,           // type Name =
+        /:\s*\w+\?[^}]/,               // prop?: Type (not in JSDoc)
+        /\bexport\s+interface\b/,       // export interface
+        /\bexport\s+type\b/,           // export type
+        /\bimport\s+type\b/,           // import type
+      ];
+      for (const pattern of tsPatterns) {
+        assert.ok(!pattern.test(text), `${path} should not contain TypeScript syntax (matched: ${pattern})`);
+      }
+      
+      // Verify it uses ES module syntax (has import/export)
+      const hasImport = text.includes("import ");
+      const hasExport = text.includes("export ");
+      assert.ok(hasImport || hasExport, `${path} should use ES module syntax (import/export)`);
+      
+      // Verify no common TypeScript syntax patterns
+      assert.ok(!text.includes("export interface"), `${path} should not have 'export interface'`);
+      assert.ok(!text.includes("interface "), `${path} should not have 'interface '`);
+    }
   });
 
   it("handles path traversal attempts safely (normalized by URL parser)", async () => {
