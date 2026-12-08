@@ -8,6 +8,7 @@ import { escapeHtml } from "./utils/escape.js";
 
 /**
  * Initialize all tables from the report
+ * @param {object} report
  */
 export function initializeTables(report) {
   renderHotspotsTable(report);
@@ -217,14 +218,6 @@ function renderBusFactorTable(report) {
     });
     row.setAttribute("tabindex", "0");
   });
-}
-
-/**
- * Switch view helper
- */
-function switchView(view) {
-  const event = new CustomEvent("view-change", { detail: { view } });
-  document.dispatchEvent(event);
 }
 
 /**

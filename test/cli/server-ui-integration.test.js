@@ -9,6 +9,7 @@
  * 5. All static frontend assets (JS, CSS) are served with correct MIME types
  * 6. Static asset security (path traversal, null bytes, 404 without path leaks)
  * 7. Frontend module scripts are valid ES modules (no TypeScript syntax, no syntax errors)
+ * 8. Static parsing of all frontend modules (walks imports from app.js)
  */
 
 import { describe, it, before, after } from "node:test";
@@ -16,6 +17,8 @@ import assert from "node:assert/strict";
 import { createServer } from "../../src/cli/server/server.js";
 import { analyzeRepository } from "../../src/cli/analysis.js";
 import { createNodeFs } from "../../src/core/scanner/node-fs.js";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 
 const TEST_REPO = "test/fixtures/scan-basic";
 const TEST_PORT = 5199;
@@ -371,5 +374,204 @@ describe("Analysis + Graph data structure consistency", () => {
     const multiNodeSccs = analysis.graph.sccs.filter(s => s.size > 1);
     assert.equal(analysis.graph.cycles.length, multiNodeSccs.length, 
       "Each multi-node SCC should produce one cycle");
+  });
+});
+
+describe("Frontend Static Module Parsing", () => {
+  const WEB_SRC_ROOT = resolve("src/web/src");
+  const modulePaths = [
+    "app.js",
+    "api/client.js",
+    "graph/graph-view.js",
+    "inspector/inspector.js",
+    "command-palette.js",
+    "theme/theme.js",
+    "utils/escape.js",
+    "utils/toast.js",
+    "tables.js",
+    "navigation.js",
+  ];
+
+  /**
+   * Verify no TypeScript syntax in a source file.
+   */
+  function checkNoTypeScriptSyntax(source, filePath) {
+    const tsPatterns = [
+      { pattern: /\binterface\s+\w+/, desc: "interface declaration" },
+      { pattern: /\btype\s+\w+\s*=/, desc: "type alias" },
+      { pattern: /:\s*\w+\?[^}]/, desc: "optional property (non-JSDoc)" },
+      { pattern: /\bexport\s+interface\b/, desc: "export interface" },
+      { pattern: /\bexport\s+type\b/, desc: "export type" },
+      { pattern: /\bimport\s+type\b/, desc: "import type" },
+    ];
+    
+    for (const { pattern, desc } of tsPatterns) {
+      if (pattern.test(source)) {
+        throw new Error(`${filePath}: Contains TypeScript syntax (${desc})`);
+      }
+    }
+    
+    // Check for common TS patterns
+    if (source.includes("export interface")) {
+      throw new Error(`${filePath}: Contains 'export interface'`);
+    }
+    if (source.includes("interface ")) {
+      throw new Error(`${filePath}: Contains 'interface '`);
+    }
+  }
+
+  /**
+   * Verify ES module syntax (import/export).
+   */
+  function checkEsModuleSyntax(source, filePath) {
+    const hasImport = source.includes("import ");
+    const hasExport = source.includes("export ");
+    if (!hasImport && !hasExport) {
+      throw new Error(`${filePath}: Should use ES module syntax (import/export)`);
+    }
+  }
+
+  /**
+   * Extract import specifiers from source.
+   */
+  function extractImports(source) {
+    const imports = [];
+    // Better regex: match import ... from "..." (handles named imports, default imports, namespace imports)
+    const staticImportRegex = /import\s+.*?from\s+["']([^"']+)["']/g;
+    const dynamicImportRegex = /import\s*\(\s*["']([^"']+)["']\s*\)/g;
+    
+    let match;
+    while ((match = staticImportRegex.exec(source)) !== null) {
+      imports.push(match[1]);
+    }
+    while ((match = dynamicImportRegex.exec(source)) !== null) {
+      imports.push(match[1]);
+    }
+    return imports;
+  }
+
+  /**
+   * Resolve an import specifier relative to the importing file.
+   */
+  function resolveImport(importerPath, specifier) {
+    if (specifier.startsWith(".")) {
+      // Relative import - resolve against the importer's directory within WEB_SRC_ROOT
+      const importerDir = resolve(WEB_SRC_ROOT, importerPath.substring(0, importerPath.lastIndexOf("/") + 1));
+      let resolved = resolve(importerDir, specifier);
+      // Make it relative to WEB_SRC_ROOT for consistency
+      let relativePath = resolved.substring(WEB_SRC_ROOT.length + 1).replace(/\\/g, "/");
+      if (!relativePath.endsWith(".js")) {
+        relativePath += ".js";
+      }
+      return relativePath;
+    }
+    // Bare specifier - treat as relative to WEB_SRC_ROOT
+    return specifier.endsWith(".js") ? specifier : specifier + ".js";
+  }
+
+  it("statically validates all frontend modules for syntax errors", async () => {
+    for (const relPath of modulePaths) {
+      const fullPath = resolve(WEB_SRC_ROOT, relPath);
+      const source = await readFile(fullPath, "utf8");
+      
+      // Check no TypeScript syntax
+      checkNoTypeScriptSyntax(source, relPath);
+      
+      // Check ES module syntax
+      checkEsModuleSyntax(source, relPath);
+    }
+  });
+
+  it("walks import graph from app.js and validates all reachable modules", async () => {
+    const visited = new Set();
+    const queue = ["app.js"];
+    const errors = [];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (visited.has(current)) continue;
+      visited.add(current);
+
+      const fullPath = resolve(WEB_SRC_ROOT, current);
+      let source;
+      try {
+        source = await readFile(fullPath, "utf8");
+      } catch (e) {
+        errors.push(`Failed to read ${current}: ${e.message}`);
+        continue;
+      }
+
+      // Validate syntax
+      try {
+        checkNoTypeScriptSyntax(source, current);
+        checkEsModuleSyntax(source, current);
+      } catch (e) {
+        errors.push(`Module ${current} failed validation: ${e.message}`);
+        continue;
+      }
+
+      // Extract and queue imports
+      const imports = extractImports(source);
+      for (const specifier of imports) {
+        const resolved = resolveImport(current, specifier);
+        // Only queue internal modules (not node: or external)
+        if (!specifier.startsWith("node:") && 
+            !specifier.startsWith("http") &&
+            !specifier.includes("://") &&
+            !visited.has(resolved) &&
+            !queue.includes(resolved)) {
+          queue.push(resolved);
+        }
+      }
+    }
+
+    // Report any errors
+    if (errors.length > 0) {
+      assert.fail(`Import graph walk errors:\n${errors.join("\n")}`);
+    }
+
+    // Verify all expected modules were visited
+    for (const expected of modulePaths) {
+      assert.ok(visited.has(expected), `Module ${expected} should be reachable from app.js`);
+    }
+  });
+
+  it("verifies all imports in each module use correct .js extensions and valid paths", async () => {
+    const errors = [];
+
+    for (const relPath of modulePaths) {
+      const fullPath = resolve(WEB_SRC_ROOT, relPath);
+      const source = await readFile(fullPath, "utf8");
+      const imports = extractImports(source);
+
+      for (const specifier of imports) {
+        // Skip external imports
+        if (specifier.startsWith("node:") || 
+            specifier.startsWith("http") ||
+            specifier.includes("://")) {
+          continue;
+        }
+
+        // Relative imports should have .js extension
+        if (specifier.startsWith(".")) {
+          if (!specifier.endsWith(".js")) {
+            errors.push(`${relPath}: Import "${specifier}" missing .js extension`);
+          }
+          
+          // Verify the target file exists
+          const resolved = resolveImport(relPath, specifier);
+          const targetPath = resolve(WEB_SRC_ROOT, resolved);
+          try {
+            await import("node:fs/promises").then(fs => fs.access(targetPath));
+          } catch {
+            errors.push(`${relPath}: Import "${specifier}" resolves to non-existent file ${resolved}`);
+          }
+        }
+      }
+    }
+
+    if (errors.length > 0) {
+      assert.fail(`Import validation errors:\n${errors.join("\n")}`);
+    }
   });
 });

@@ -6,6 +6,7 @@
  */
 
 import { apiClient } from "./api/client.js";
+import { escapeHtml } from "./utils/escape.js";
 
 const COMMANDS = [
   { id: "view-graph", title: "Show Dependency Graph", subtitle: "View the dependency graph", action: () => switchView("graph"), shortcut: "G" },
@@ -32,6 +33,7 @@ let currentResults = [];
 
 /**
  * Initialize the command palette
+ * @param {object} appState - Application state from app.js
  */
 export function initializeCommandPalette(appState) {
   const palette = document.getElementById("command-palette");
@@ -57,12 +59,6 @@ export function initializeCommandPalette(appState) {
     }
   });
   observer.observe(palette, { attributes: true, attributeFilter: ["class"] });
-
-  // Global switchView function for commands
-  window.switchView = (view) => {
-    const event = new CustomEvent("view-change", { detail: { view } });
-    document.dispatchEvent(event);
-  };
 }
 
 function closePalette() {
@@ -315,10 +311,4 @@ function debounce(fn, delay) {
     clearTimeout(timeoutId);
     timeoutId = setTimeout(() => fn(...args), delay);
   };
-}
-
-function escapeHtml(text) {
-  const div = document.createElement("div");
-  div.textContent = text;
-  return div.innerHTML;
 }

@@ -13,6 +13,7 @@ import { initializeTables } from "./tables.js";
 import { initializeInspector } from "./inspector/inspector.js";
 import { showToast } from "./utils/toast.js";
 import { initializeNavigation } from "./navigation.js";
+import { escapeHtml } from "./utils/escape.js";
 
 // ============================================================================
 // Application State
@@ -120,12 +121,6 @@ function renderEmptyState(container) {
   if (retryBtn) {
     retryBtn.addEventListener("click", () => loadAnalysis());
   }
-}
-
-function escapeHtml(text) {
-  const div = document.createElement("div");
-  div.textContent = text;
-  return div.innerHTML;
 }
 
 // ============================================================================
@@ -240,10 +235,14 @@ function formatNumber(num) {
 }
 
 // ============================================================================
-// View Navigation
+// View Navigation (exported for use by other modules)
 // ============================================================================
 
-function switchView(viewName) {
+/**
+ * Switch the active view
+ * @param {string} viewName
+ */
+export function switchView(viewName) {
   // Update nav items
   document.querySelectorAll(".nav-item").forEach(item => {
     const isActive = item.dataset.view === viewName;
@@ -263,6 +262,9 @@ function switchView(viewName) {
     initializeGraphView(elements.graphCanvas, elements.graphOverlay, state.report);
   }
 }
+
+// Make switchView globally available for command palette
+window.switchView = switchView;
 
 // ============================================================================
 // Event Listeners

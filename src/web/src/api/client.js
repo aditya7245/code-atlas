@@ -271,11 +271,13 @@ async function parseJsonResponse(response) {
  * API Client class
  */
 export class ApiClient {
+  /** @type {string} */
+  #baseUrl = "";
+
   /**
    * @param {string} [baseUrl]
    */
   constructor(baseUrl = "") {
-    /** @type {string} */
     this.#baseUrl = baseUrl.replace(/\/$/, "");
   }
 
